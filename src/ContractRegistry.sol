@@ -28,10 +28,19 @@ contract ContractRegistry {
         uint64 deliveredAt; // set on deliver()
         bytes32 specHash; // deliverable spec (off-chain on Arweave/Lit later)
         bytes32 deliverableHash; // set on deliver()
+        uint32 extensionCount; // mutual extensions applied (transparency)
+    }
+
+    /// @dev Pending bilateral extension offer (spec Scenario 5). Latest overwrites.
+    struct ExtensionProposal {
+        address proposer; // the party who proposed (address(0) = none pending)
+        uint64 newDeadline;
+        uint64 newReviewWindow;
     }
 
     uint256 public nextMissionId;
     mapping(uint256 => Mission) public missions;
+    mapping(uint256 => ExtensionProposal) public pendingExtension;
 
     error ZeroProvider();
     error ZeroEscrow();
@@ -41,6 +50,9 @@ contract ContractRegistry {
     error NotProvider();
     error DeadlineNotReached();
     error ReviewWindowOpen();
+    error NotParty();
+    error NotCounterparty();
+    error NoProposal();
 
     event MissionCreated(
         uint256 indexed id,
@@ -54,6 +66,8 @@ contract ContractRegistry {
     event MissionAccepted(uint256 indexed id);
     event MissionCancelled(uint256 indexed id);
     event Delivered(uint256 indexed id, bytes32 deliverableHash, uint64 at);
+    event ExtensionProposed(uint256 indexed id, address indexed proposer, uint64 newDeadline, uint64 newReviewWindow);
+    event ExtensionAccepted(uint256 indexed id, uint64 newDeadline, uint64 newReviewWindow, uint32 count);
     event Resolved(uint256 indexed id, address indexed paidTo, uint256 amount);
     event Failed(uint256 indexed id, address indexed refundedTo, uint256 amount);
 
@@ -88,7 +102,8 @@ contract ContractRegistry {
             reviewWindow: reviewWindow,
             deliveredAt: 0,
             specHash: specHash,
-            deliverableHash: bytes32(0)
+            deliverableHash: bytes32(0),
+            extensionCount: 0
         });
 
         // effects done; pull funds last (vault is trusted + nonReentrant)
@@ -154,6 +169,42 @@ contract ContractRegistry {
         uint256 amount = m.escrowAmount;
         vault.release(id, m.client, amount);
         emit Failed(id, m.client, amount);
+    }
+
+    /// @notice Either party proposes a new deadline/review window (spec Scenario 5).
+    ///         Latest proposal overwrites any pending one. Allowed while Active or
+    ///         Delivered. Takes effect only once the counterparty co-signs.
+    function proposeExtension(uint256 id, uint64 newDeadline, uint64 newReviewWindow) external {
+        Mission storage m = missions[id];
+        if (m.state != MissionState.Active && m.state != MissionState.Delivered) revert WrongState();
+        if (msg.sender != m.client && msg.sender != m.provider) revert NotParty();
+        if (newDeadline <= block.timestamp) revert DeadlineInPast();
+        pendingExtension[id] =
+            ExtensionProposal({proposer: msg.sender, newDeadline: newDeadline, newReviewWindow: newReviewWindow});
+        emit ExtensionProposed(id, msg.sender, newDeadline, newReviewWindow);
+    }
+
+    /// @notice The OTHER party co-signs the pending proposal → it applies. A
+    ///         Delivered mission returns to Active so the provider can revise.
+    ///         Escrow is untouched. Bilateral by construction (proposer != acceptor).
+    function acceptExtension(uint256 id) external {
+        Mission storage m = missions[id];
+        ExtensionProposal memory p = pendingExtension[id];
+        if (p.proposer == address(0)) revert NoProposal();
+        // acceptor must be a party AND not the proposer
+        if (msg.sender != m.client && msg.sender != m.provider) revert NotParty();
+        if (msg.sender == p.proposer) revert NotCounterparty();
+
+        m.deadline = p.newDeadline;
+        m.reviewWindow = p.newReviewWindow;
+        if (m.state == MissionState.Delivered) {
+            m.state = MissionState.Active;
+            m.deliveredAt = 0;
+            m.deliverableHash = bytes32(0);
+        }
+        m.extensionCount += 1;
+        delete pendingExtension[id];
+        emit ExtensionAccepted(id, p.newDeadline, p.newReviewWindow, m.extensionCount);
     }
 
     function _payProvider(uint256 id, Mission storage m) internal {

@@ -57,7 +57,7 @@ contract Phase1Test is Test {
 
         assertEq(token.balanceOf(provider), ESCROW);
         assertEq(vault.balanceOf(id), 0);
-        (, MissionState state,,,,,,,,,) = reg.missions(id);
+        (, MissionState state,,,,,,,,,,) = reg.missions(id);
         assertEq(uint8(state), uint8(MissionState.Resolved));
     }
 
@@ -85,7 +85,7 @@ contract Phase1Test is Test {
         vm.warp(uint256(deadline) + 1);
         reg.claimNonDelivery(id); // permissionless
         assertEq(token.balanceOf(client), ESCROW);
-        (, MissionState state,,,,,,,,,) = reg.missions(id);
+        (, MissionState state,,,,,,,,,,) = reg.missions(id);
         assertEq(uint8(state), uint8(MissionState.Failed));
     }
 
@@ -133,5 +133,55 @@ contract Phase1Test is Test {
     function test_controllerSetOnce() public {
         vm.expectRevert(EscrowVault.ControllerAlreadySet.selector);
         vault.setController(stranger);
+    }
+
+    // ── Scenario 5: mutual extension ──────────────────────────────────────────
+    function test_extension_mutualRevisionReturnsToActive() public {
+        uint256 id = _activeMission();
+        vm.prank(provider);
+        reg.deliver(id, bytes32("file")); // Delivered
+
+        uint64 newDeadline = uint64(block.timestamp + 60 days);
+        vm.prank(provider); // provider asks for more time
+        reg.proposeExtension(id, newDeadline, 14 days);
+        vm.prank(client); // counterparty co-signs
+        reg.acceptExtension(id);
+
+        (, MissionState state,,,,, uint64 dl,,,, bytes32 dhash, uint32 count) = reg.missions(id);
+        assertEq(uint8(state), uint8(MissionState.Active)); // back to active for revision
+        assertEq(dl, newDeadline);
+        assertEq(dhash, bytes32(0)); // deliverable cleared
+        assertEq(count, 1);
+        assertEq(vault.balanceOf(id), ESCROW); // escrow untouched
+    }
+
+    function test_extension_proposerCannotSelfAccept() public {
+        uint256 id = _activeMission();
+        vm.prank(client);
+        reg.proposeExtension(id, uint64(block.timestamp + 60 days), REVIEW);
+        vm.prank(client);
+        vm.expectRevert(ContractRegistry.NotCounterparty.selector);
+        reg.acceptExtension(id);
+    }
+
+    function test_extension_strangerCannotPropose() public {
+        uint256 id = _activeMission();
+        vm.prank(stranger);
+        vm.expectRevert(ContractRegistry.NotParty.selector);
+        reg.proposeExtension(id, uint64(block.timestamp + 60 days), REVIEW);
+    }
+
+    function test_extension_noProposalReverts() public {
+        uint256 id = _activeMission();
+        vm.prank(client);
+        vm.expectRevert(ContractRegistry.NoProposal.selector);
+        reg.acceptExtension(id);
+    }
+
+    function test_extension_pastDeadlineReverts() public {
+        uint256 id = _activeMission();
+        vm.prank(client);
+        vm.expectRevert(ContractRegistry.DeadlineInPast.selector);
+        reg.proposeExtension(id, uint64(block.timestamp), REVIEW);
     }
 }

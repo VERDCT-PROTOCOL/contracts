@@ -25,7 +25,10 @@ Aggregate structs live in the module that owns them.
 
 - **Phase 0 — DONE.** Toolchain, pinned compiler (`0.8.28`, cancun), domain
   vocabulary (`Types.sol`), ordering invariants tested. `forge test` green.
-- Phase 1 — happy path (registry + escrow + VRT/Vault), Scenarios 1 & 2.
+- Phase 1 — happy path (registry + escrow). Scenarios 1 & 2 **done**.
+  - Phase 1.x (next) — **mutual contract extension** (spec Scenario 5): bilateral
+    propose/co-sign of a new deadline; `Delivered`→`Active` for revisions; no fee,
+    no arbiters. The amicable third option beside accept/dispute.
 - Phase 2 — disputes (engine, voting regimes, auction), confidentiality (Lit/Arweave).
 - Phase 3 — clients (subgraph, CLI, app + auto-generated SDK types from ABIs).
 - Phase 4 — audit (Slither/Mythril/Echidna), Kleros `IArbitrator`, governance, mainnet.

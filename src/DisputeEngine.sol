@@ -3,6 +3,7 @@ pragma solidity 0.8.28;
 
 import {IContractRegistry} from "./interfaces/IContractRegistry.sol";
 import {IArbiterRegistry} from "./interfaces/IArbiterRegistry.sol";
+import {IArbiterStake} from "./interfaces/IArbiterStake.sol";
 import {
     MissionState,
     Outcome,
@@ -29,6 +30,11 @@ contract DisputeEngine {
     IContractRegistry public immutable registry;
     /// @notice Arbiter roster + reputation-weighted draw (immutable wiring).
     IArbiterRegistry public immutable arbiters;
+    /// @notice Deployer — may wire the optional stake module once.
+    address public immutable deployer;
+    /// @notice Optional monetary-stake module (Phase 2.x slice 6). Unset ⇒ no stake
+    ///         locking/slashing (backwards-compatible); reputation penalty alone applies.
+    IArbiterStake public stake;
 
     /// @notice Forced bilateral mediation window (spec §6.4 "~15 jours").
     uint64 public constant MEDIATION_WINDOW = 15 days;
@@ -119,6 +125,9 @@ contract DisputeEngine {
     error VoteWindowOpen();
     error NothingToReset();
     error MaxResetsReached();
+    error NotDeployer();
+    error StakeAlreadySet();
+    error ZeroStake();
 
     event DisputeOpened(uint256 indexed id, address indexed opener, uint64 mediationDeadline);
     event SettlementProposed(uint256 indexed id, address indexed proposer, uint16 refundClientBps);
@@ -135,6 +144,17 @@ contract DisputeEngine {
     constructor(IContractRegistry registry_, IArbiterRegistry arbiters_) {
         registry = registry_;
         arbiters = arbiters_;
+        deployer = msg.sender;
+    }
+
+    /// @notice Wire the optional stake module once, by the deployer. Unset ⇒ the
+    ///         engine never locks/slashes — backwards-compatible no-op everywhere
+    ///         the module is consulted.
+    function setStake(address stake_) external {
+        if (msg.sender != deployer) revert NotDeployer();
+        if (address(stake) != address(0)) revert StakeAlreadySet();
+        if (stake_ == address(0)) revert ZeroStake();
+        stake = IArbiterStake(stake_);
     }
 
     // ── Mediation (unchanged from Phase 2 v1) ────────────────────────────────────
@@ -212,6 +232,10 @@ contract DisputeEngine {
         if (!arbiters.isRegistered(defenseClient) || !arbiters.isRegistered(defenseProvider)) revert BadConfig();
         if (!arbiters.servesDomain(defenseClient, domain) || !arbiters.servesDomain(defenseProvider, domain)) {
             revert BadConfig();
+        }
+        if (address(stake) != address(0)) {
+            uint256 min = stake.MIN_STAKE();
+            if (stake.stakeOf(defenseClient) < min || stake.stakeOf(defenseProvider) < min) revert BadConfig();
         }
 
         c.set = true;
@@ -305,6 +329,12 @@ contract DisputeEngine {
         p.defenseClient = c.defenseClient;
         p.defenseProvider = c.defenseProvider;
         p.neutrals = neutrals;
+
+        if (address(stake) != address(0)) {
+            stake.lock(c.defenseClient);
+            stake.lock(c.defenseProvider);
+            for (uint256 i; i < neutrals.length; i++) stake.lock(neutrals[i]);
+        }
 
         activeRegime[id] = c.regime;
         voteDeadline[id] = uint64(block.timestamp) + VOTE_WINDOW;
@@ -479,6 +509,7 @@ contract DisputeEngine {
         Outcome memory o = _config[id].outcomes[outcomeIndex];
         registry.resolveDispute(id, o);
         _rewardPanel(id);
+        _unlockPanel(id);
         emit Decided(id, outcomeIndex);
     }
 
@@ -494,6 +525,19 @@ contract DisputeEngine {
         address[] storage ns = p.neutrals;
         for (uint256 i; i < ns.length; i++) {
             registry.mintArbiterReward(ns[i], ARBITER_REWARD);
+        }
+    }
+
+    /// @dev Release every currently-seated arbiter's stake lock. Called on any terminal
+    ///      resolution. No-op when the stake module is unwired.
+    function _unlockPanel(uint256 id) private {
+        if (address(stake) == address(0)) return;
+        Panel storage p = _panel[id];
+        stake.unlock(p.defenseClient);
+        stake.unlock(p.defenseProvider);
+        address[] storage ns = p.neutrals;
+        for (uint256 i; i < ns.length; i++) {
+            stake.unlock(ns[i]);
         }
     }
 

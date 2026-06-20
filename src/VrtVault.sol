@@ -33,6 +33,7 @@ contract VrtVault is IVrtVault, Ownable2Step, ReentrancyGuard {
     error AssetAlreadyListed();
     error AssetNotListed();
     error AssetNotEmpty();
+    error ZeroSupply();
 
     event ControllerSet(address indexed controller);
     event Paid(address indexed asset, address indexed to, uint256 amount);
@@ -68,6 +69,7 @@ contract VrtVault is IVrtVault, Ownable2Step, ReentrancyGuard {
         onlyController
         nonReentrant
     {
+        if (vrtSupply == 0) revert ZeroSupply();
         uint256 n = assets.length;
         for (uint256 i = 0; i < n; ++i) {
             IERC20 a = IERC20(assets[i]);

@@ -101,4 +101,31 @@ contract VrtVaultTest is Test {
         vm.expectRevert(VrtVault.AssetNotListed.selector);
         vault.removeAsset(IERC20(address(dai)));
     }
+
+    function test_removeAsset_nonLastIndex_keepsSurvivorsIndexed() public {
+        // Registry: [usdc(0), dai(1), weth(2)]. Remove dai (non-last index)
+        // and confirm weth gets swapped into slot 1 with consistent bookkeeping.
+        MockERC20 dai = new MockERC20();
+        MockERC20 weth = new MockERC20();
+        vault.addAsset(IERC20(address(dai))); // index 1, unfunded
+        vault.addAsset(IERC20(address(weth))); // index 2, unfunded
+
+        vault.removeAsset(IERC20(address(dai)));
+
+        assertEq(vault.assets(0), address(usdc));
+        assertEq(vault.assets(1), address(weth)); // swapped from last slot
+        vm.expectRevert(); // index 2 no longer exists -> out-of-bounds array access
+        vault.assets(2);
+
+        assertTrue(vault.isAsset(address(usdc)));
+        assertTrue(vault.isAsset(address(weth)));
+        assertFalse(vault.isAsset(address(dai)));
+    }
+
+    function test_redeemShare_revertsOnZeroSupply() public {
+        vault.setController(controller);
+        vm.prank(controller);
+        vm.expectRevert(VrtVault.ZeroSupply.selector);
+        vault.redeemShare(alice, 1, 0);
+    }
 }

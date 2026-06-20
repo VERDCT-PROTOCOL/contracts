@@ -127,7 +127,6 @@ contract DisputeEngine {
     error BadVote();
     error VoteWindowOpen();
     error NothingToReset();
-    error MaxResetsReached();
     error NotDeployer();
     error StakeAlreadySet();
     error ZeroStake();
@@ -516,6 +515,18 @@ contract DisputeEngine {
         emit Decided(id, outcomeIndex);
     }
 
+    /// @dev Friedman-aligned deadlock resolution (§7 "mode dégradé"): when the abstention
+    ///      resets are exhausted, resolve escrow to the MEDIAN rung of the parties'
+    ///      pre-agreed outcome ladder — a consented Schelling point, not an imposed
+    ///      authority. The failed panel earns NO reward; stake locks release.
+    function _degradedResolve(uint256 id) private {
+        uint8 mid = uint8(_config[id].outcomes.length / 2); // ≤7 rungs ⇒ never truncates
+        phase[id] = DisputePhase.Decided;
+        registry.resolveDispute(id, _config[id].outcomes[mid]);
+        _unlockPanel(id);
+        emit Decided(id, mid);
+    }
+
     /// @dev Mint usage VRT to every member who saw the verdict through: the 2 defense
     ///      slots + the FINAL neutral set (abstainers reset out of the panel are already
     ///      replaced, so only actual participants remain). Routed through the registry —
@@ -583,14 +594,13 @@ contract DisputeEngine {
     ///         Breaks deadlock so escrow can't freeze forever.
     /// @dev    ponytail: MONETARY STAKE is slashed here (half, split honest/sink — Phase
     ///         2.x slice 6) when the stake module is wired; the reputation penalty applies
-    ///         either way. The DEGRADED senior-arbiter fallback (§7 "mode dégradé") is
-    ///         still deferred: at `maxResets` this reverts rather than half-implementing
-    ///         it — a clean, documented ceiling.
+    ///         either way. Once `maxResets` is exhausted the round can't redraw forever:
+    ///         it DEGRADES to the median outcome rung (§7 "mode dégradé", see
+    ///         `_degradedResolve`) instead of reverting — escrow always reaches a verdict.
     function resetForAbstention(uint256 id, uint256 seed) external {
         DisputePhase ph = phase[id];
         if (ph != DisputePhase.Panel && ph != DisputePhase.Voting) revert WrongPhase();
         if (block.timestamp <= voteDeadline[id]) revert VoteWindowOpen();
-        if (resets[id] >= _config[id].maxResets) revert MaxResetsReached();
 
         address[] storage ns = _panel[id].neutrals;
         uint256 n = ns.length;
@@ -615,14 +625,27 @@ contract DisputeEngine {
         }
         _slashAbstainers(id, ns, absent, nAbsent);
 
+        // resets exhausted ⇒ degraded resolve instead of another redraw. _degradedResolve
+        // releases every still-seated lock (incl. the just-penalised abstainers).
+        if (resets[id] >= _config[id].maxResets) {
+            _degradedResolve(id);
+            emit PanelReset(id, resets[id], new address[](0)); // no replacements
+            return;
+        }
+
         // redraw replacements, excluding parties, defense, and ALL current neutrals
         // (the released abstainers are Available again but must not be redrawn here)
         address[] memory repl = arbiters.drawPanel(domain, nAbsent, seed, _resetExcludes(id, ns));
         uint256 r;
         for (uint256 i; i < n; i++) {
-            if (absent[i]) {
-                ns[i] = repl[r];
-                r++;
+            if (!absent[i]) continue;
+            address left = ns[i]; // capture leaver BEFORE the swap overwrites the slot
+            ns[i] = repl[r];
+            r++;
+            // hand the lock from the departing abstainer to the replacement
+            if (address(stake) != address(0)) {
+                stake.unlock(left);
+                stake.lock(ns[i]);
             }
         }
 

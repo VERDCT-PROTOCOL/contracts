@@ -129,6 +129,11 @@ contract StakeFallbackTest is Test {
 
     // drives a mission to an open Approval ballot with a 5-seat panel (5 → 3 neutrals)
     function _escalated5() internal returns (uint256 id) {
+        return _escalated5Max(2);
+    }
+
+    // same, with a caller-chosen maxResets (degraded-fallback trigger)
+    function _escalated5Max(uint8 maxResets) internal returns (uint256 id) {
         usdc.mint(client, 1000e6);
         vm.prank(client);
         usdc.approve(address(vault), type(uint256).max);
@@ -145,7 +150,7 @@ contract StakeFallbackTest is Test {
 
         Outcome[] memory empty = new Outcome[](0);
         vm.prank(client);
-        eng.setDisputeConfig(id, 5, VoteRegime.Approval, VotingMode.Standard, DOMAIN, dC, dP, 5, 2, empty);
+        eng.setDisputeConfig(id, 5, VoteRegime.Approval, VotingMode.Standard, DOMAIN, dC, dP, 5, maxResets, empty);
 
         vm.prank(provider);
         reg.acceptMission(id);
@@ -154,6 +159,10 @@ contract StakeFallbackTest is Test {
         vm.warp(block.timestamp + eng.MEDIATION_WINDOW() + 1);
         vm.prank(client);
         eng.escalate(id, 1);
+    }
+
+    function _phase(uint256 id) internal view returns (uint8) {
+        return uint8(eng.phase(id));
     }
 
     function test_abstainerSlashedSplitToDiligentAndSink() public {
@@ -198,5 +207,61 @@ contract StakeFallbackTest is Test {
         vm.prank(client);
         eng.resetForAbstention(id, 7);
         assertEq(usdc.balanceOf(address(0x5)), sinkBefore + expect);
+    }
+
+    // ── Task 5: degraded fallback at maxResets ───────────────────────────────────
+
+    function test_degradedResolveAtMaxResets() public {
+        uint256 id = _escalated5Max(1); // one reset allowed, then degrade
+
+        uint256 clientBefore = usdc.balanceOf(client);
+        uint256 provBefore = usdc.balanceOf(provider);
+
+        // reset #1 (all abstain) → resets becomes 1, panel redrawn
+        vm.warp(block.timestamp + eng.VOTE_WINDOW() + 1);
+        vm.prank(client);
+        eng.resetForAbstention(id, 2);
+        assertEq(eng.resets(id), 1);
+        assertTrue(_phase(id) != 3); // not yet Decided (Approval re-seats Panel phase)
+
+        // reset #2 (all abstain again) → cap reached → degraded resolve to median rung
+        vm.warp(block.timestamp + eng.VOTE_WINDOW() + 1);
+        vm.prank(client);
+        eng.resetForAbstention(id, 3);
+
+        assertEq(_phase(id), uint8(3)); // DisputePhase.Decided
+        // default ladder median = 50/50 → both parties receive a leg of the escrow
+        assertGt(usdc.balanceOf(client), clientBefore);
+        assertGt(usdc.balanceOf(provider), provBefore);
+        // a previously-seated arbiter can now withdraw (locks released)
+        address seated = eng.getPanel(id).neutrals[0];
+        vm.prank(seated);
+        stake.withdraw(1); // does not revert
+    }
+
+    function test_resetRelocksReplacements() public {
+        uint256 id = _escalated5(); // maxResets 2 → first reset redraws, no degrade
+        address[] memory before = eng.getPanel(id).neutrals; // 3, none vote → all replaced
+        vm.warp(block.timestamp + eng.VOTE_WINDOW() + 1);
+        vm.prank(client);
+        eng.resetForAbstention(id, 5);
+        address[] memory after_ = eng.getPanel(id).neutrals;
+
+        // a leaver (replaced) is unlocked and may withdraw …
+        for (uint256 i; i < before.length; i++) {
+            bool stillSeated;
+            for (uint256 j; j < after_.length; j++) {
+                if (before[i] == after_[j]) stillSeated = true;
+            }
+            if (!stillSeated) {
+                vm.prank(before[i]);
+                stake.withdraw(1); // unlocked
+                break;
+            }
+        }
+        // … a replacement is now locked and may not.
+        vm.prank(after_[0]);
+        vm.expectRevert(ArbiterStake.Locked.selector);
+        stake.withdraw(1);
     }
 }

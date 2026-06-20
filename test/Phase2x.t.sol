@@ -490,8 +490,10 @@ contract Phase2xTest is Test {
         eng.resetForAbstention(id, 1);
     }
 
-    function test_reset_maxResetsReached() public {
-        // maxResets is 2 in _configure; exhaust it
+    function test_reset_degradesAtMaxResets() public {
+        // maxResets is 2 in _configure; once exhausted, the next reset DEGRADES to the
+        // median outcome rung instead of reverting (slice 6, §7 "mode dégradé"). No stake
+        // module wired here — confirms the fallback is general, not stake-gated.
         (uint256 id, address[] memory ns) = _escalate(5, VoteRegime.Delphi, 5, _noOutcomes());
         // reset #1 and #2: nobody commits, every neutral abstains each time
         for (uint256 round; round < 2; round++) {
@@ -500,9 +502,10 @@ contract Phase2xTest is Test {
             ns = eng.getPanel(id).neutrals; // refreshed
         }
         assertEq(eng.resets(id), 2);
+        // cap reached: degraded resolve to the median rung (50/50 of the default ladder)
         vm.warp(block.timestamp + eng.VOTE_WINDOW() + 1);
-        vm.expectRevert(DisputeEngine.MaxResetsReached.selector);
         eng.resetForAbstention(id, 999);
+        assertEq(uint8(eng.phase(id)), uint8(DisputePhase.Decided));
     }
 
     function test_reset_approvalStage() public {

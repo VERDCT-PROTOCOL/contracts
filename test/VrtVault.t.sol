@@ -36,19 +36,25 @@ contract VrtVaultTest is Test {
         vault.setController(address(0));
     }
 
-    function test_pay_onlyController() public {
+    function test_redeemShare_paysProRataAcrossAssets() public {
+        MockERC20 dai = new MockERC20();
+        vault.addAsset(IERC20(address(dai)));
+        dai.mint(address(vault), 500_000e6);
+        vault.setController(controller);
+
+        // redeem 10% (vrtAmount=1, vrtSupply=10) -> 10% of every asset
+        vm.prank(controller);
+        vault.redeemShare(alice, 1, 10);
+
+        assertEq(usdc.balanceOf(alice), 100_000e6); // 10% of 1_000_000e6
+        assertEq(dai.balanceOf(alice), 50_000e6);   // 10% of 500_000e6
+    }
+
+    function test_redeemShare_onlyController() public {
         vault.setController(controller);
         vm.prank(alice);
         vm.expectRevert(VrtVault.NotController.selector);
-        vault.pay(alice, 1e6);
-    }
-
-    function test_pay_transfersUsdc() public {
-        vault.setController(controller);
-        vm.prank(controller);
-        vault.pay(alice, 100_000e6);
-        assertEq(usdc.balanceOf(alice), 100_000e6);
-        assertEq(usdc.balanceOf(address(vault)), 900_000e6);
+        vault.redeemShare(alice, 1, 10);
     }
 
     function test_addAsset_listsAndFlags() public {

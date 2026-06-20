@@ -85,20 +85,22 @@ contract VRT is ERC20, ERC20Votes, Ownable, ReentrancyGuard {
         _mint(to, amount);
     }
 
-    /// @notice USDC value of one VRT (scaled 1e18), i.e. the vault/circulating floor.
+    /// @notice USDC redemption FLOOR per VRT (scaled 1e18). USDC leg only; with >1 basket
+    ///         asset, true total value is computed off-chain from VrtVault.assets() + balances
+    ///         (no on-chain oracle — see docs/basket-vault-design.md).
     function valuePerVRT() public view returns (uint256) {
         uint256 supply = totalSupply();
         if (supply == 0) return 0;
         return usdc.balanceOf(address(vault)) * 1e18 / supply;
     }
 
-    /// @notice Burn `amount` VRT for the matching pro-rata slice of the vault. Burning
-    ///         shrinks supply and vault USDC proportionally, so valuePerVRT is unchanged
-    ///         for everyone else (the §12 floor invariant). CEI: burn before the pay.
+    /// @notice Burn `amount` VRT for the matching pro-rata slice of EVERY vault asset.
+    ///         Burning shrinks supply and each asset balance proportionally, so the floor is
+    ///         unchanged for everyone else (§12). CEI: read pre-burn supply, burn, then pay.
     function redeem(uint256 amount) external nonReentrant {
-        uint256 share = amount * usdc.balanceOf(address(vault)) / totalSupply();
+        uint256 supply = totalSupply();        // pre-burn, for correct basket fraction
         _burn(msg.sender, amount);
-        vault.pay(msg.sender, share);
+        vault.redeemShare(msg.sender, amount, supply);
     }
 
     /// @dev Required override: ERC20 and ERC20Votes both define _update; route through

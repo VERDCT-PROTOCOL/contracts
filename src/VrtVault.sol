@@ -5,6 +5,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IVrtVault} from "./interfaces/IVrtVault.sol";
 
 /// @title VrtVault
@@ -13,7 +14,7 @@ import {IVrtVault} from "./interfaces/IVrtVault.sol";
 ///         business logic. The only inflow is plain USDC transfers (protocol fees,
 ///         later); a donation only raises value-per-VRT, so there is no deposit gate.
 /// @dev    Storage append-only (UUPS retrofit deferred). Non-fee-on-transfer USDC.
-contract VrtVault is IVrtVault, Ownable2Step {
+contract VrtVault is IVrtVault, Ownable2Step, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
     IERC20 public immutable usdc;
@@ -34,7 +35,7 @@ contract VrtVault is IVrtVault, Ownable2Step {
     error AssetNotEmpty();
 
     event ControllerSet(address indexed controller);
-    event Paid(address indexed to, uint256 amount);
+    event Paid(address indexed asset, address indexed to, uint256 amount);
     event AssetAdded(address indexed asset);
     event AssetRemoved(address indexed asset);
 
@@ -58,9 +59,24 @@ contract VrtVault is IVrtVault, Ownable2Step {
     }
 
     /// @inheritdoc IVrtVault
-    function pay(address to, uint256 amount) external onlyController {
-        usdc.safeTransfer(to, amount);
-        emit Paid(to, amount);
+    /// @notice Pay `to` a pro-rata slice (`vrtAmount/vrtSupply`) of EVERY listed asset.
+    ///         `vrtSupply` is VRT's pre-burn totalSupply (passed by the controller); balances
+    ///         are read live. Oracle-free: no pricing, just basket shares. CEI lives in VRT
+    ///         (burn precedes this call); nonReentrant guards malicious basket tokens.
+    function redeemShare(address to, uint256 vrtAmount, uint256 vrtSupply)
+        external
+        onlyController
+        nonReentrant
+    {
+        uint256 n = assets.length;
+        for (uint256 i = 0; i < n; ++i) {
+            IERC20 a = IERC20(assets[i]);
+            uint256 share = a.balanceOf(address(this)) * vrtAmount / vrtSupply;
+            if (share != 0) {
+                a.safeTransfer(to, share);
+                emit Paid(assets[i], to, share);
+            }
+        }
     }
 
     /// @notice DAO adds a backing asset to the redemption basket. Funding is donation-

@@ -2,6 +2,7 @@
 pragma solidity 0.8.28;
 
 import {IdentityKind, ArbiterStatus} from "./Types.sol";
+import {IArbiterStake} from "./interfaces/IArbiterStake.sol";
 
 /// @title ArbiterRegistry
 /// @notice Phase 2 prerequisite (v1): the arbiter registry-of-record. Holds WHO the
@@ -31,6 +32,9 @@ contract ArbiterRegistry {
     ///         (the DisputeEngine). Set once, post-deploy. Shaped by the panel as the
     ///         live consumer (handoff: deferred until a real consumer existed).
     address public updater;
+    /// @notice Optional stake gate (Phase 2.x slice 6). When set, register + draw require
+    ///         the arbiter to hold ≥ MIN_STAKE. Unset ⇒ no gate (backwards-compatible).
+    IArbiterStake public stakeModule;
 
     /// @notice Identity record per arbiter address.
     mapping(address => Arbiter) public arbiters;
@@ -51,6 +55,8 @@ contract ArbiterRegistry {
     error UpdaterAlreadySet();
     error ZeroUpdater();
     error InsufficientArbiters();
+    error InsufficientStake();
+    error StakeModuleAlreadySet();
 
     event ArbiterRegistered(address indexed arbiter, IdentityKind kind);
     event DomainServed(address indexed arbiter, bytes32 indexed domain);
@@ -58,6 +64,7 @@ contract ArbiterRegistry {
     event StatusChanged(address indexed arbiter, ArbiterStatus status);
     event ReputationSet(address indexed arbiter, bytes32 indexed domain, uint32 reputation);
     event PanelDrawn(bytes32 indexed domain, address[] neutrals);
+    event StakeModuleSet(address indexed stakeModule);
 
     modifier onlyUpdater() {
         if (msg.sender != updater) revert NotUpdater();
@@ -77,6 +84,16 @@ contract ArbiterRegistry {
         emit UpdaterSet(updater_);
     }
 
+    /// @notice Wire the stake module once, by the deployer. Optional: leaving it unset
+    ///         keeps the registry stake-agnostic (prior behavior).
+    function setStakeModule(address stakeModule_) external {
+        if (msg.sender != deployer) revert NotDeployer();
+        if (address(stakeModule) != address(0)) revert StakeModuleAlreadySet();
+        if (stakeModule_ == address(0)) revert ZeroUpdater();
+        stakeModule = IArbiterStake(stakeModule_);
+        emit StakeModuleSet(stakeModule_);
+    }
+
     /// @notice Self-register as an arbiter with ≥1 sector specialisation. One-shot:
     ///         re-registration is blocked so a (future) Engaged/Slashed arbiter can't
     ///         reset their own status or reputation by re-registering.
@@ -85,6 +102,9 @@ contract ArbiterRegistry {
     function register(IdentityKind kind, bytes32[] calldata domains) external {
         if (arbiters[msg.sender].registered) revert AlreadyRegistered();
         if (domains.length == 0) revert NoDomains();
+        if (address(stakeModule) != address(0) && stakeModule.stakeOf(msg.sender) < stakeModule.MIN_STAKE()) {
+            revert InsufficientStake();
+        }
 
         arbiters[msg.sender] = Arbiter({kind: kind, status: ArbiterStatus.Available, registered: true});
         arbiterList.push(msg.sender);
@@ -177,6 +197,7 @@ contract ArbiterRegistry {
             if (arbiters[a].status != ArbiterStatus.Available) continue;
             if (!servesDomain[a][domain]) continue;
             if (_excluded(a, excludes)) continue;
+            if (address(stakeModule) != address(0) && stakeModule.stakeOf(a) < stakeModule.MIN_STAKE()) continue;
             uint256 rep = reputation[a][domain];
             pool[m] = a;
             weights[m] = rep == 0 ? 1 : rep;

@@ -3,8 +3,11 @@ pragma solidity 0.8.28;
 
 import {Test} from "forge-std/Test.sol";
 import {ArbiterStake} from "../src/ArbiterStake.sol";
+import {ArbiterRegistry} from "../src/ArbiterRegistry.sol";
 import {MockERC20} from "./mocks/MockERC20.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IArbiterStake} from "../src/interfaces/IArbiterStake.sol";
+import {IdentityKind, ArbiterStatus} from "../src/Types.sol";
 
 contract ArbiterStakeTest is Test {
     ArbiterStake stake;
@@ -99,5 +102,60 @@ contract ArbiterStakeTest is Test {
         vm.prank(engine);
         vm.expectRevert(ArbiterStake.NotLocked.selector);
         stake.unlock(alice);
+    }
+}
+
+contract ArbiterStakeRegistryTest is Test {
+    ArbiterStake stake;
+    ArbiterRegistry reg;
+    MockERC20 usdc;
+    address engine = address(0xE);
+    bytes32 constant DOMAIN = bytes32("web");
+    address alice = address(0xA1);
+
+    function setUp() public {
+        usdc = new MockERC20();
+        stake = new ArbiterStake(IERC20(address(usdc)));
+        reg = new ArbiterRegistry();
+        stake.setSlasher(engine);
+        stake.setSink(address(0x5));
+        reg.setStakeModule(address(stake));
+        reg.setUpdater(engine);
+        usdc.mint(alice, 1000e6);
+        vm.prank(alice);
+        usdc.approve(address(stake), type(uint256).max);
+    }
+
+    function _domains() internal pure returns (bytes32[] memory d) {
+        d = new bytes32[](1);
+        d[0] = DOMAIN;
+    }
+
+    function test_registerBlockedWithoutStake() public {
+        vm.prank(alice);
+        vm.expectRevert(ArbiterRegistry.InsufficientStake.selector);
+        reg.register(IdentityKind.Human, _domains());
+    }
+
+    function test_registerSucceedsWithStake() public {
+        vm.prank(alice);
+        stake.deposit(100e6);
+        vm.prank(alice);
+        reg.register(IdentityKind.Human, _domains());
+        assertTrue(reg.isRegistered(alice));
+    }
+
+    function test_drawSkipsUnderStakedAfterSlash() public {
+        // alice registers with exactly MIN_STAKE, then is slashed below floor
+        vm.prank(alice);
+        stake.deposit(100e6);
+        vm.prank(alice);
+        reg.register(IdentityKind.Human, _domains());
+        vm.prank(engine);
+        stake.payoutToSink(alice, 1); // now 99.999999 USDC < MIN_STAKE
+        address[] memory none = new address[](0);
+        vm.prank(engine);
+        vm.expectRevert(ArbiterRegistry.InsufficientArbiters.selector);
+        reg.drawPanel(DOMAIN, 1, 1, none);
     }
 }

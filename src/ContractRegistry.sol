@@ -3,17 +3,25 @@ pragma solidity 0.8.28;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IEscrowVault} from "./interfaces/IEscrowVault.sol";
-import {MissionState, MissionType} from "./Types.sol";
+import {IContractRegistry} from "./interfaces/IContractRegistry.sol";
+import {MissionState, MissionType, Outcome} from "./Types.sol";
 
 /// @title ContractRegistry
 /// @notice Owns the Mission aggregate and drives its lifecycle. Funds live in the
 ///         EscrowVault; this contract only instructs the vault. Phase 1 covers the
-///         client↔provider happy path (spec §6 Scenarios 1 & 2). No arbiters,
-///         retainers, reputation, or VRT emission yet — those land in later phases.
+///         client↔provider happy path (spec §6 Scenarios 1 & 2). Phase 2 adds the
+///         dispute seam: it stays the sole vault controller and exposes two
+///         DisputeEngine-gated transitions (markDisputed / resolveDispute) so the
+///         engine never touches funds. No arbiters, retainers, reputation, or VRT
+///         emission yet — those land in later phases.
 /// @dev    Storage is append-only (UUPS retrofit at Phase 4).
-contract ContractRegistry {
+contract ContractRegistry is IContractRegistry {
     /// @notice Escrow custody seam (immutable wiring).
     IEscrowVault public immutable vault;
+    /// @notice Deployer — may wire the DisputeEngine exactly once.
+    address public immutable deployer;
+    /// @notice Authorized dispute controller (set once, post-deploy).
+    address public disputeEngine;
 
     /// @dev Aggregate owned here — other modules never read these fields directly.
     struct Mission {
@@ -53,6 +61,11 @@ contract ContractRegistry {
     error NotParty();
     error NotCounterparty();
     error NoProposal();
+    error NotDisputeEngine();
+    error DisputeEngineAlreadySet();
+    error ZeroDisputeEngine();
+    error NotDeployer();
+    error BadOutcome();
 
     event MissionCreated(
         uint256 indexed id,
@@ -70,9 +83,27 @@ contract ContractRegistry {
     event ExtensionAccepted(uint256 indexed id, uint64 newDeadline, uint64 newReviewWindow, uint32 count);
     event Resolved(uint256 indexed id, address indexed paidTo, uint256 amount);
     event Failed(uint256 indexed id, address indexed refundedTo, uint256 amount);
+    event DisputeEngineSet(address indexed disputeEngine);
+    event Disputed(uint256 indexed id);
+    event DisputeResolved(uint256 indexed id, uint256 refundToClient, uint256 payToProvider, uint16 providerPenaltyBps);
+
+    modifier onlyDisputeEngine() {
+        if (msg.sender != disputeEngine) revert NotDisputeEngine();
+        _;
+    }
 
     constructor(IEscrowVault vault_) {
         vault = vault_;
+        deployer = msg.sender;
+    }
+
+    /// @notice Wire the DisputeEngine once, by the deployer, after it's deployed.
+    function setDisputeEngine(address disputeEngine_) external {
+        if (msg.sender != deployer) revert NotDeployer();
+        if (disputeEngine != address(0)) revert DisputeEngineAlreadySet();
+        if (disputeEngine_ == address(0)) revert ZeroDisputeEngine();
+        disputeEngine = disputeEngine_;
+        emit DisputeEngineSet(disputeEngine_);
     }
 
     /// @notice Client creates and funds a mission. Client must approve the VAULT
@@ -205,6 +236,64 @@ contract ContractRegistry {
         m.extensionCount += 1;
         delete pendingExtension[id];
         emit ExtensionAccepted(id, p.newDeadline, p.newReviewWindow, m.extensionCount);
+    }
+
+    // ── Dispute seam (spec §6.3/§6.4) ─────────────────────────────────────────
+    // The DisputeEngine drives the dispute *process*; this registry remains the
+    // single authority over mission state and escrow movement. The engine validates
+    // the caller is a party before calling here (mirrors the vault↔registry trust:
+    // the gated caller is trusted to have authorized the action).
+
+    /// @inheritdoc IContractRegistry
+    function missionParties(uint256 id)
+        external
+        view
+        returns (address client, address provider, MissionState state)
+    {
+        Mission storage m = missions[id];
+        return (m.client, m.provider, m.state);
+    }
+
+    /// @inheritdoc IContractRegistry
+    function markDisputed(uint256 id) external onlyDisputeEngine {
+        Mission storage m = missions[id];
+        if (m.state != MissionState.Active && m.state != MissionState.Delivered) revert WrongState();
+        m.state = MissionState.Disputed;
+        emit Disputed(id);
+    }
+
+    /// @inheritdoc IContractRegistry
+    /// @dev Closes a dispute by splitting escrow into three buckets that sum to the
+    ///      full escrow: refund→client, pay→provider, and the provider PENALTY
+    ///      residual. The three bps must total 1e4 (no dust, no overpay). Mediation
+    ///      (Phase 2 v1) always passes penalty=0 so refund+pay==1e4 — still valid.
+    ///      Panel verdicts (§10) carve a real penalty: the residual is the escrow the
+    ///      provider forfeits.
+    ///      RESIDUAL POLICY: the penalty bps go to the CLIENT — the aggrieved party in
+    ///      a verdict that penalises the provider. No protocol treasury exists yet
+    ///      (Phase 4+), so this is the simplest honest sink.
+    ///      State flips to Resolved BEFORE any vault call, so a malicious-token reentry
+    ///      re-enters on a non-Disputed mission and reverts (defense-in-depth over the
+    ///      vault's own nonReentrant). Zero transfers are skipped (some ERC20s revert on 0).
+    function resolveDispute(uint256 id, Outcome calldata outcome) external onlyDisputeEngine {
+        Mission storage m = missions[id];
+        if (m.state != MissionState.Disputed) revert WrongState();
+        // ponytail: residual→client; swap to a treasury address when one exists (Phase 4+).
+        if (
+            uint256(outcome.refundClientBps) + outcome.payProviderBps + outcome.providerPenaltyBps
+                != 10_000
+        ) revert BadOutcome();
+
+        m.state = MissionState.Resolved; // effect before interactions (CEI)
+        uint256 escrow = m.escrowAmount;
+        uint256 pay = (escrow * outcome.payProviderBps) / 10_000;
+        // client gets refund + penalty residual; residual absorbs integer-division dust
+        // so the three releases sum to exactly `escrow` (nothing stranded).
+        uint256 toClient = escrow - pay;
+
+        if (toClient > 0) vault.release(id, m.client, toClient);
+        if (pay > 0) vault.release(id, m.provider, pay);
+        emit DisputeResolved(id, toClient, pay, outcome.providerPenaltyBps);
     }
 
     function _payProvider(uint256 id, Mission storage m) internal {

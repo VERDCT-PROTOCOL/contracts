@@ -15,6 +15,7 @@ import {IVrtVault} from "../src/interfaces/IVrtVault.sol";
 import {MissionState, MissionType, VoteRegime, VotingMode, Outcome, IdentityKind} from "../src/Types.sol";
 import {MockERC20} from "./mocks/MockERC20.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 
 /// @notice Phase 4 (part 3) — protocol take-rate: skim feeBps from PROVIDER payouts
 ///         (clean delivery + verdicts) into the VrtVault as USDC backing for VRT.
@@ -95,9 +96,27 @@ contract FeesTest is Test {
 
     // ── seam guards ─────────────────────────────────────────────────────────────
 
-    function test_setFee_onlyDeployer() public {
+    function test_setFee_onlyOwner() public {
         vm.prank(client);
-        vm.expectRevert(ContractRegistry.NotDeployer.selector);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, client));
+        reg.setFee(100, address(vrtVault));
+    }
+
+    /// @notice The one live knob is handed to a DAO via two-step ownership transfer; after
+    ///         handoff the DAO controls the fee and the old deployer no longer can.
+    function test_setFee_governanceHandoff() public {
+        address dao = makeAddr("dao");
+        reg.transferOwnership(dao); // owner (this) proposes
+        vm.prank(dao);
+        reg.acceptOwnership(); // two-step: DAO must accept (can't be bricked by a typo)
+        assertEq(reg.owner(), dao);
+
+        vm.prank(dao);
+        reg.setFee(300, address(vrtVault));
+        assertEq(reg.feeBps(), 300);
+
+        // the former deployer/owner can no longer touch the knob
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(this)));
         reg.setFee(100, address(vrtVault));
     }
 

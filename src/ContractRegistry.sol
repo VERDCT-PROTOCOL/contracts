@@ -2,6 +2,8 @@
 pragma solidity 0.8.28;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
 import {IEscrowVault} from "./interfaces/IEscrowVault.sol";
 import {IContractRegistry} from "./interfaces/IContractRegistry.sol";
 import {IVRT} from "./interfaces/IVRT.sol";
@@ -16,7 +18,10 @@ import {MissionState, MissionType, Outcome} from "./Types.sol";
 ///         engine never touches funds. No arbiters, retainers, reputation, or VRT
 ///         emission yet — those land in later phases.
 /// @dev    Storage is append-only (UUPS retrofit at Phase 4).
-contract ContractRegistry is IContractRegistry {
+///         Ownable2Step `owner` = the governor of the live protocol knob (`setFee`); it
+///         starts as the deployer and is handed to the Aragon DAO executor via
+///         transferOwnership + acceptOwnership. Deploy-time WIRING gates stay on `deployer`.
+contract ContractRegistry is IContractRegistry, Ownable2Step {
     /// @notice Escrow custody seam (immutable wiring).
     IEscrowVault public immutable vault;
     /// @notice Deployer — may wire the DisputeEngine exactly once.
@@ -117,7 +122,7 @@ contract ContractRegistry is IContractRegistry {
         _;
     }
 
-    constructor(IEscrowVault vault_) {
+    constructor(IEscrowVault vault_) Ownable(msg.sender) {
         vault = vault_;
         deployer = msg.sender;
     }
@@ -141,12 +146,12 @@ contract ContractRegistry is IContractRegistry {
         emit VrtSet(vrt_);
     }
 
-    /// @notice Set the protocol take-rate and its USDC sink (the VrtVault). Deployer-only,
-    ///         rate hard-capped at MAX_FEE_BPS so it can never be turned into a rug. Pass
-    ///         bps=0 to switch the skim off. `sink` is the VrtVault address (it accepts
-    ///         plain USDC; the transfer raises value-per-VRT for all holders).
-    function setFee(uint16 bps, address sink) external {
-        if (msg.sender != deployer) revert NotDeployer();
+    /// @notice Set the protocol take-rate and its USDC sink (the VrtVault). Owner-only (the
+    ///         governor — deployer pre-handoff, Aragon DAO after), rate hard-capped at
+    ///         MAX_FEE_BPS so it can never be turned into a rug. Pass bps=0 to switch the
+    ///         skim off. `sink` is the VrtVault address (it accepts plain USDC; the transfer
+    ///         raises value-per-VRT for all holders).
+    function setFee(uint16 bps, address sink) external onlyOwner {
         if (bps > MAX_FEE_BPS) revert BadFee();
         if (bps > 0 && sink == address(0)) revert BadFee();
         feeBps = bps;

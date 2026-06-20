@@ -50,4 +50,49 @@ contract VrtVaultTest is Test {
         assertEq(usdc.balanceOf(alice), 100_000e6);
         assertEq(usdc.balanceOf(address(vault)), 900_000e6);
     }
+
+    function test_addAsset_listsAndFlags() public {
+        MockERC20 dai = new MockERC20();
+        vault.addAsset(IERC20(address(dai)));
+        assertTrue(vault.isAsset(address(dai)));
+        assertEq(vault.assets(1), address(dai)); // index 0 == usdc (seeded)
+    }
+
+    function test_usdcSeededAtIndexZero() public view {
+        assertEq(vault.assets(0), address(usdc));
+        assertTrue(vault.isAsset(address(usdc)));
+    }
+
+    function test_addAsset_onlyOwner() public {
+        MockERC20 dai = new MockERC20();
+        vm.prank(alice);
+        vm.expectRevert();
+        vault.addAsset(IERC20(address(dai)));
+    }
+
+    function test_addAsset_rejectsZeroAndDuplicate() public {
+        vm.expectRevert(VrtVault.ZeroAsset.selector);
+        vault.addAsset(IERC20(address(0)));
+        vm.expectRevert(VrtVault.AssetAlreadyListed.selector);
+        vault.addAsset(IERC20(address(usdc))); // already seeded
+    }
+
+    function test_removeAsset_revertsOnNonZeroBalance() public {
+        // usdc has 1_000_000e6 from setUp
+        vm.expectRevert(VrtVault.AssetNotEmpty.selector);
+        vault.removeAsset(IERC20(address(usdc)));
+    }
+
+    function test_removeAsset_succeedsAtZeroBalance() public {
+        MockERC20 dai = new MockERC20();
+        vault.addAsset(IERC20(address(dai)));        // zero balance
+        vault.removeAsset(IERC20(address(dai)));
+        assertFalse(vault.isAsset(address(dai)));
+    }
+
+    function test_removeAsset_revertsIfNotListed() public {
+        MockERC20 dai = new MockERC20();
+        vm.expectRevert(VrtVault.AssetNotListed.selector);
+        vault.removeAsset(IERC20(address(dai)));
+    }
 }

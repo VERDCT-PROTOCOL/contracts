@@ -34,6 +34,14 @@ contract ContractRegistry is IContractRegistry {
     uint256 internal constant CLIENT_REWARD_PER_USDC = 1e9;
     uint256 internal constant PROVIDER_REWARD = 2e18;
 
+    /// @notice Protocol take-rate skimmed from PROVIDER payouts (clean delivery +
+    ///         verdicts) into `feeSink`, the USDC backing for VRT. Client refunds are
+    ///         never skimmed. Adjustable by the deployer but hard-capped (anti-rug);
+    ///         zero rate or zero sink ⇒ no skim, so the flow runs identically unwired.
+    uint16 public constant MAX_FEE_BPS = 1000; // 10% ceiling, immutable
+    uint16 public feeBps;
+    address public feeSink; // the VrtVault (a plain USDC holder; donations welcome)
+
     /// @dev Aggregate owned here — other modules never read these fields directly.
     struct Mission {
         MissionType missionType;
@@ -79,6 +87,7 @@ contract ContractRegistry is IContractRegistry {
     error BadOutcome();
     error VrtAlreadySet();
     error ZeroVrt();
+    error BadFee();
 
     event MissionCreated(
         uint256 indexed id,
@@ -98,6 +107,8 @@ contract ContractRegistry is IContractRegistry {
     event Failed(uint256 indexed id, address indexed refundedTo, uint256 amount);
     event DisputeEngineSet(address indexed disputeEngine);
     event VrtSet(address indexed vrt);
+    event FeeSet(uint16 feeBps, address indexed feeSink);
+    event FeeTaken(uint256 indexed id, uint256 amount);
     event Disputed(uint256 indexed id);
     event DisputeResolved(uint256 indexed id, uint256 refundToClient, uint256 payToProvider, uint16 providerPenaltyBps);
 
@@ -128,6 +139,19 @@ contract ContractRegistry is IContractRegistry {
         if (vrt_ == address(0)) revert ZeroVrt();
         vrt = IVRT(vrt_);
         emit VrtSet(vrt_);
+    }
+
+    /// @notice Set the protocol take-rate and its USDC sink (the VrtVault). Deployer-only,
+    ///         rate hard-capped at MAX_FEE_BPS so it can never be turned into a rug. Pass
+    ///         bps=0 to switch the skim off. `sink` is the VrtVault address (it accepts
+    ///         plain USDC; the transfer raises value-per-VRT for all holders).
+    function setFee(uint16 bps, address sink) external {
+        if (msg.sender != deployer) revert NotDeployer();
+        if (bps > MAX_FEE_BPS) revert BadFee();
+        if (bps > 0 && sink == address(0)) revert BadFee();
+        feeBps = bps;
+        feeSink = sink;
+        emit FeeSet(bps, sink);
     }
 
     /// @notice Client creates and funds a mission. Client must approve the VAULT
@@ -322,15 +346,17 @@ contract ContractRegistry is IContractRegistry {
         uint256 toClient = escrow - pay;
 
         if (toClient > 0) vault.release(id, m.client, toClient);
-        if (pay > 0) vault.release(id, m.provider, pay);
-        emit DisputeResolved(id, toClient, pay, outcome.providerPenaltyBps);
+        // the provider's share is taxed; the client refund/penalty residual is not.
+        uint256 net = _skimFee(id, pay);
+        if (net > 0) vault.release(id, m.provider, net);
+        emit DisputeResolved(id, toClient, net, outcome.providerPenaltyBps);
     }
 
     function _payProvider(uint256 id, Mission storage m) internal {
         m.state = MissionState.Resolved;
-        uint256 amount = m.escrowAmount;
-        vault.release(id, m.provider, amount);
-        emit Resolved(id, m.provider, amount);
+        uint256 net = _skimFee(id, m.escrowAmount);
+        vault.release(id, m.provider, net);
+        emit Resolved(id, m.provider, net);
         // Clean delivery accepted (manual or auto) ⇒ reward the provider's usage. A
         // dispute resolution path deliberately does NOT mint here (spec: emission on the
         // happy completion only).
@@ -351,5 +377,19 @@ contract ContractRegistry is IContractRegistry {
     function _mintUsage(address to, uint256 baseUnits) internal {
         if (address(vrt) == address(0)) return;
         try vrt.mintUsage(to, baseUnits) {} catch {}
+    }
+
+    /// @dev Skim the protocol fee from a provider payout `gross` into the fee sink, and
+    ///      return the net the provider actually receives. Caller must release `net` to
+    ///      the provider; `net + fee == gross`, so the per-mission escrow still nets to
+    ///      zero. No-op (returns `gross`) until a non-zero rate + sink are wired ⇒ the
+    ///      pre-fee flows are untouched. CEI: callers flip state before invoking this.
+    function _skimFee(uint256 id, uint256 gross) internal returns (uint256 net) {
+        if (feeBps == 0 || feeSink == address(0) || gross == 0) return gross;
+        uint256 fee = (gross * feeBps) / 10_000;
+        if (fee == 0) return gross;
+        vault.release(id, feeSink, fee);
+        emit FeeTaken(id, fee);
+        return gross - fee;
     }
 }

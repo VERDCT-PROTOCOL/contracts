@@ -94,4 +94,10 @@ contract ArbiterStakeTest is Test {
         assertEq(stake.stakeOf(alice), 170e6);
         assertEq(usdc.balanceOf(sink), 30e6);
     }
+
+    function test_unlockFromZeroReverts() public {
+        vm.prank(engine);
+        vm.expectRevert(ArbiterStake.NotLocked.selector);
+        stake.unlock(alice);
+    }
 }

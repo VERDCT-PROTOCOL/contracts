@@ -36,6 +36,8 @@ contract ArbiterStake is IArbiterStake, ReentrancyGuard {
     error AlreadySet();
     error ZeroAddress();
     error Locked();
+    error NotLocked();
+    error ZeroSink();
     error InsufficientStake();
 
     event SlasherSet(address indexed slasher);
@@ -97,10 +99,9 @@ contract ArbiterStake is IArbiterStake, ReentrancyGuard {
 
     function unlock(address arbiter) external onlySlasher {
         uint256 n = locks[arbiter];
-        if (n != 0) {
-            n -= 1;
-            locks[arbiter] = n;
-        }
+        if (n == 0) revert NotLocked();
+        n -= 1;
+        locks[arbiter] = n;
         emit Unlocked(arbiter, n);
     }
 
@@ -118,6 +119,7 @@ contract ArbiterStake is IArbiterStake, ReentrancyGuard {
     /// @notice Slash `from` and transfer the USDC to the sink (VrtVault). Slasher-gated.
     function payoutToSink(address from, uint256 amount) external onlySlasher nonReentrant {
         if (amount == 0) return;
+        if (sink == address(0)) revert ZeroSink();
         uint256 bal = stakeOf[from];
         if (amount > bal) revert InsufficientStake();
         stakeOf[from] = bal - amount; // effects

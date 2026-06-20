@@ -4,6 +4,7 @@ pragma solidity 0.8.28;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IEscrowVault} from "./interfaces/IEscrowVault.sol";
 import {IContractRegistry} from "./interfaces/IContractRegistry.sol";
+import {IVRT} from "./interfaces/IVRT.sol";
 import {MissionState, MissionType, Outcome} from "./Types.sol";
 
 /// @title ContractRegistry
@@ -22,6 +23,16 @@ contract ContractRegistry is IContractRegistry {
     address public immutable deployer;
     /// @notice Authorized dispute controller (set once, post-deploy).
     address public disputeEngine;
+    /// @notice Usage-emission token (set once, post-deploy). The registry is VRT's sole
+    ///         minter so the token keeps one set-once minter; arbiter rewards are routed
+    ///         here from the engine. A zero address disables emission, so the core escrow
+    ///         flow runs identically with or without it.
+    IVRT public vrt;
+
+    /// @dev Per-actor tier-0 base reward (VRT applies the halving + 40M cap on top).
+    ///      Client reward scales with the USDC escrow it signed; provider/arbiter are flat.
+    uint256 internal constant CLIENT_REWARD_PER_USDC = 1e9;
+    uint256 internal constant PROVIDER_REWARD = 2e18;
 
     /// @dev Aggregate owned here — other modules never read these fields directly.
     struct Mission {
@@ -66,6 +77,8 @@ contract ContractRegistry is IContractRegistry {
     error ZeroDisputeEngine();
     error NotDeployer();
     error BadOutcome();
+    error VrtAlreadySet();
+    error ZeroVrt();
 
     event MissionCreated(
         uint256 indexed id,
@@ -84,6 +97,7 @@ contract ContractRegistry is IContractRegistry {
     event Resolved(uint256 indexed id, address indexed paidTo, uint256 amount);
     event Failed(uint256 indexed id, address indexed refundedTo, uint256 amount);
     event DisputeEngineSet(address indexed disputeEngine);
+    event VrtSet(address indexed vrt);
     event Disputed(uint256 indexed id);
     event DisputeResolved(uint256 indexed id, uint256 refundToClient, uint256 payToProvider, uint16 providerPenaltyBps);
 
@@ -104,6 +118,16 @@ contract ContractRegistry is IContractRegistry {
         if (disputeEngine_ == address(0)) revert ZeroDisputeEngine();
         disputeEngine = disputeEngine_;
         emit DisputeEngineSet(disputeEngine_);
+    }
+
+    /// @notice Wire the VRT token once, by the deployer, after it's deployed and has
+    ///         named this registry as its minter. Until set, usage emission is a no-op.
+    function setVrt(address vrt_) external {
+        if (msg.sender != deployer) revert NotDeployer();
+        if (address(vrt) != address(0)) revert VrtAlreadySet();
+        if (vrt_ == address(0)) revert ZeroVrt();
+        vrt = IVRT(vrt_);
+        emit VrtSet(vrt_);
     }
 
     /// @notice Client creates and funds a mission. Client must approve the VAULT
@@ -149,6 +173,12 @@ contract ContractRegistry is IContractRegistry {
         if (msg.sender != m.provider) revert NotProvider();
         m.state = MissionState.Active;
         emit MissionAccepted(id);
+        // Contract is fully signed (both parties) ⇒ reward the client's usage. Minting
+        // here, not at createMission, ties emission to a real bilateral contract and
+        // avoids create-then-cancel farming. ponytail: self-dealing (own provider) can
+        // still farm by locking escrow until the deadline — acceptable until fees/sybil
+        // resistance exist; rates are tunable.
+        _mintUsage(m.client, m.escrowAmount * CLIENT_REWARD_PER_USDC);
     }
 
     /// @notice Client withdraws an unaccepted offer and reclaims escrow.
@@ -301,5 +331,25 @@ contract ContractRegistry is IContractRegistry {
         uint256 amount = m.escrowAmount;
         vault.release(id, m.provider, amount);
         emit Resolved(id, m.provider, amount);
+        // Clean delivery accepted (manual or auto) ⇒ reward the provider's usage. A
+        // dispute resolution path deliberately does NOT mint here (spec: emission on the
+        // happy completion only).
+        _mintUsage(m.provider, PROVIDER_REWARD);
+    }
+
+    // ── VRT usage emission (best-effort, append-only seam) ────────────────────────
+
+    /// @inheritdoc IContractRegistry
+    function mintArbiterReward(address arbiter, uint256 baseUnits) external onlyDisputeEngine {
+        _mintUsage(arbiter, baseUnits);
+    }
+
+    /// @dev Best-effort usage emission. Emission is a REWARD, never a precondition: an
+    ///      unwired token, an exhausted 40M cap, or a paused token must not brick the
+    ///      core escrow flow. ponytail: swallow-and-continue is the ceiling — add an
+    ///      event-logged failure path only if emission accounting ever needs to be exact.
+    function _mintUsage(address to, uint256 baseUnits) internal {
+        if (address(vrt) == address(0)) return;
+        try vrt.mintUsage(to, baseUnits) {} catch {}
     }
 }

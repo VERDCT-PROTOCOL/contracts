@@ -21,4 +21,10 @@ interface IContractRegistry {
     /// @dev Disputed → Resolved, splitting escrow per `outcome`. Caller-gated to the
     ///      DisputeEngine. The registry — not the engine — touches funds.
     function resolveDispute(uint256 id, Outcome calldata outcome) external;
+
+    /// @dev Best-effort VRT usage reward to a verdict participant. Caller-gated to the
+    ///      DisputeEngine. The registry is the protocol's sole VRT minter, so arbiter
+    ///      emission is routed through it to keep the token's single-minter invariant.
+    ///      Never reverts on a token-side failure (emission is a reward, not a gate).
+    function mintArbiterReward(address arbiter, uint256 baseUnits) external;
 }

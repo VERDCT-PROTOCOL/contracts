@@ -38,6 +38,9 @@ contract DisputeEngine {
     /// @notice Per-round window an arbiter has to act before being treated as
     ///         abstaining (§7 "abstention = faute grave"). Side-project default.
     uint64 public constant VOTE_WINDOW = 7 days;
+    /// @notice Tier-0 VRT base reward per seated panel member on a verdict (the registry,
+    ///         as VRT's minter, applies the halving + cap and swallows any failure).
+    uint256 internal constant ARBITER_REWARD = 3e18;
 
     // ── Mediation (Phase 2 v1) ───────────────────────────────────────────────────
 
@@ -475,7 +478,23 @@ contract DisputeEngine {
         phase[id] = DisputePhase.Decided;
         Outcome memory o = _config[id].outcomes[outcomeIndex];
         registry.resolveDispute(id, o);
+        _rewardPanel(id);
         emit Decided(id, outcomeIndex);
+    }
+
+    /// @dev Mint usage VRT to every member who saw the verdict through: the 2 defense
+    ///      slots + the FINAL neutral set (abstainers reset out of the panel are already
+    ///      replaced, so only actual participants remain). Routed through the registry —
+    ///      VRT's sole minter — which swallows any emission failure, so a verdict that
+    ///      moved escrow can never be bricked by the reward.
+    function _rewardPanel(uint256 id) private {
+        Panel storage p = _panel[id];
+        registry.mintArbiterReward(p.defenseClient, ARBITER_REWARD);
+        registry.mintArbiterReward(p.defenseProvider, ARBITER_REWARD);
+        address[] storage ns = p.neutrals;
+        for (uint256 i; i < ns.length; i++) {
+            registry.mintArbiterReward(ns[i], ARBITER_REWARD);
+        }
     }
 
     // ── Slice 6: abstention / reset (§7) ─────────────────────────────────────────

@@ -126,4 +126,77 @@ contract StakeFallbackTest is Test {
         vm.expectRevert(ArbiterStake.Locked.selector);
         stake.withdraw(1);
     }
+
+    // drives a mission to an open Approval ballot with a 5-seat panel (5 → 3 neutrals)
+    function _escalated5() internal returns (uint256 id) {
+        usdc.mint(client, 1000e6);
+        vm.prank(client);
+        usdc.approve(address(vault), type(uint256).max);
+        vm.prank(client);
+        id = reg.createMission(
+            provider,
+            IERC20(address(usdc)),
+            100e6,
+            uint64(block.timestamp + 30 days),
+            7 days,
+            MissionType.Legal,
+            bytes32("spec")
+        );
+
+        Outcome[] memory empty = new Outcome[](0);
+        vm.prank(client);
+        eng.setDisputeConfig(id, 5, VoteRegime.Approval, VotingMode.Standard, DOMAIN, dC, dP, 5, 2, empty);
+
+        vm.prank(provider);
+        reg.acceptMission(id);
+        vm.prank(client);
+        eng.openDispute(id);
+        vm.warp(block.timestamp + eng.MEDIATION_WINDOW() + 1);
+        vm.prank(client);
+        eng.escalate(id, 1);
+    }
+
+    function test_abstainerSlashedSplitToDiligentAndSink() public {
+        uint256 id = _escalated5();
+        address[] memory ns = eng.getPanel(id).neutrals; // 3 neutrals
+        // two vote, one abstains
+        vm.prank(ns[0]);
+        eng.approvalVote(id, true);
+        vm.prank(ns[1]);
+        eng.approvalVote(id, true);
+        // ns[2] abstains; window lapses
+
+        uint256 sinkUsdcBefore = usdc.balanceOf(address(0x5));
+        uint256 absStakeBefore = stake.stakeOf(ns[2]);
+        uint256 dil0Before = stake.stakeOf(ns[0]);
+        uint256 dil1Before = stake.stakeOf(ns[1]);
+
+        vm.warp(block.timestamp + eng.VOTE_WINDOW() + 1);
+        vm.prank(client);
+        eng.resetForAbstention(id, 99);
+
+        uint256 slashed = absStakeBefore / 2; // 50e6
+        uint256 honest = (slashed * 5000) / 10000; // 25e6 split among 2 diligent
+        uint256 per = honest / 2; // 12.5e6 each
+
+        assertEq(stake.stakeOf(ns[2]), absStakeBefore - slashed);
+        assertEq(stake.stakeOf(ns[0]), dil0Before + per);
+        assertEq(stake.stakeOf(ns[1]), dil1Before + per);
+        // sink gets sinkShare + honest dust
+        assertEq(usdc.balanceOf(address(0x5)), sinkUsdcBefore + (slashed - per * 2));
+    }
+
+    function test_allAbstainAllToSink() public {
+        uint256 id = _escalated5();
+        address[] memory ns = eng.getPanel(id).neutrals; // 3 neutrals, none vote
+        uint256 sinkBefore = usdc.balanceOf(address(0x5));
+        uint256 expect;
+        for (uint256 i; i < ns.length; i++) {
+            expect += stake.stakeOf(ns[i]) / 2;
+        }
+        vm.warp(block.timestamp + eng.VOTE_WINDOW() + 1);
+        vm.prank(client);
+        eng.resetForAbstention(id, 7);
+        assertEq(usdc.balanceOf(address(0x5)), sinkBefore + expect);
+    }
 }

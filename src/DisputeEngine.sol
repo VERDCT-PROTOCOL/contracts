@@ -40,6 +40,9 @@ contract DisputeEngine {
     uint64 public constant MEDIATION_WINDOW = 15 days;
 
     uint16 internal constant BPS = 10_000;
+    /// @notice Share (of an abstainer's slash) routed to the diligent neutrals on the
+    ///         same panel; the remainder + rounding dust goes to the stake sink.
+    uint16 internal constant HONEST_SHARE_BPS = 5000;
     uint8 internal constant MENTION_COUNT = 5; // TF·F·A·D·I (Types.Mention)
     /// @notice Per-round window an arbiter has to act before being treated as
     ///         abstaining (§7 "abstention = faute grave"). Side-project default.
@@ -541,19 +544,48 @@ contract DisputeEngine {
         }
     }
 
+    /// @dev Slash each abstainer's stake by half (mirrors the §7 reputation halving), then
+    ///      split the pot: HONEST_SHARE_BPS to the diligent neutrals (credited into their
+    ///      stake), the remainder + any rounding dust to the stake sink. No-op when the
+    ///      stake module is unwired. `absent[i]` marks neutral `ns[i]` as an abstainer.
+    function _slashAbstainers(uint256 id, address[] storage ns, bool[] memory absent, uint256 nAbsent)
+        private
+    {
+        if (address(stake) == address(0)) return;
+        uint256 n = ns.length;
+        uint256 diligent = n - nAbsent;
+        for (uint256 i; i < n; i++) {
+            if (!absent[i]) continue;
+            address a = ns[i];
+            uint256 slash = stake.stakeOf(a) / 2;
+            if (slash == 0) continue;
+            uint256 honest = diligent == 0 ? 0 : (slash * HONEST_SHARE_BPS) / BPS;
+            if (honest != 0) {
+                uint256 per = honest / diligent;
+                uint256 given;
+                for (uint256 j; j < n; j++) {
+                    if (absent[j]) continue;
+                    stake.moveStake(a, ns[j], per);
+                    given += per;
+                }
+                stake.payoutToSink(a, slash - given); // sinkShare + honest dust
+            } else {
+                stake.payoutToSink(a, slash); // no diligent ⇒ everything to sink
+            }
+        }
+    }
+
     // ── Slice 6: abstention / reset (§7) ─────────────────────────────────────────
 
     /// @notice Permissionless after the round's window lapses: arbiters who failed to
     ///         act are penalised (reputation halved, §7 "faute grave"), released from
     ///         the panel, and replaced by a fresh weighted draw; the round restarts.
     ///         Breaks deadlock so escrow can't freeze forever.
-    /// @dev    ponytail: MONETARY STAKE custody is deferred to Phase 4 (it interlocks
-    ///         with the fee/VRT economics that don't exist yet, and the locked
-    ///         single-vault-controller rule bars reusing EscrowVault — arbiter stake
-    ///         belongs in an ArbiterRegistry-held pool). The reputation penalty is the
-    ///         deterrent until then. The DEGRADED senior-arbiter fallback (§7 "mode
-    ///         dégradé") is also deferred: at `maxResets` this reverts rather than
-    ///         half-implementing it — a clean, documented ceiling.
+    /// @dev    ponytail: MONETARY STAKE is slashed here (half, split honest/sink — Phase
+    ///         2.x slice 6) when the stake module is wired; the reputation penalty applies
+    ///         either way. The DEGRADED senior-arbiter fallback (§7 "mode dégradé") is
+    ///         still deferred: at `maxResets` this reverts rather than half-implementing
+    ///         it — a clean, documented ceiling.
     function resetForAbstention(uint256 id, uint256 seed) external {
         DisputePhase ph = phase[id];
         if (ph != DisputePhase.Panel && ph != DisputePhase.Voting) revert WrongPhase();
@@ -581,6 +613,7 @@ contract DisputeEngine {
             arbiters.setReputation(a, domain, arbiters.reputation(a, domain) / 2);
             arbiters.setStatus(a, ArbiterStatus.Available);
         }
+        _slashAbstainers(id, ns, absent, nAbsent);
 
         // redraw replacements, excluding parties, defense, and ALL current neutrals
         // (the released abstainers are Available again but must not be redrawn here)

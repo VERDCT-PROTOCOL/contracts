@@ -183,7 +183,7 @@ contract WiringTest is Test {
         reg.acceptMission(id);
         // client got CLIENT_REWARD at tier 0 (< first 20M step), so emitted tracks it.
         assertEq(vrt.emitted(), CLIENT_REWARD);
-        assertEq(vrt.totalSupply(), CLIENT_REWARD);
+        assertEq(vrt.totalSupply(), 5_000_000e18 + CLIENT_REWARD); // genesis + usage
     }
 
     // ── safety: emission must never brick the core flow ─────────────────────────

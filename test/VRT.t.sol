@@ -32,9 +32,20 @@ contract VRTTest is Test {
         assertEq(vrt.name(), "VERDCT");
         assertEq(vrt.symbol(), "VRT");
         assertEq(vrt.decimals(), 18);
-        assertEq(vrt.totalSupply(), 0);
-        assertEq(vrt.EMISSION_CAP(), 40_000_000e18);
-        assertEq(vrt.HALVING_STEP(), 20_000_000e18);
+        assertEq(vrt.EMISSION_CAP(), 95_000_000e18);
+        assertEq(vrt.HALVING_STEP(), 47_500_000e18);
+    }
+
+    // --- genesis premint (creator's 5%) ---
+
+    function test_genesis_premint() public view {
+        // owner_ (the deploying test contract) holds the 5M genesis; emitted untouched.
+        assertEq(vrt.GENESIS(), 5_000_000e18);
+        assertEq(vrt.totalSupply(), 5_000_000e18);
+        assertEq(vrt.balanceOf(address(this)), 5_000_000e18);
+        assertEq(vrt.emitted(), 0);
+        // genesis (5M) + usage cap (95M) == 100M fixed supply
+        assertEq(vrt.GENESIS() + vrt.EMISSION_CAP(), 100_000_000e18);
     }
 
     function test_setMinter_once() public {
@@ -70,25 +81,25 @@ contract VRTTest is Test {
         vrt.mintUsage(alice, 100e18);
         assertEq(vrt.balanceOf(alice), 100e18); // tier 0: base >> 0
         assertEq(vrt.emitted(), 100e18);
-        assertEq(vrt.totalSupply(), 100e18);
+        assertEq(vrt.totalSupply(), 5_000_000e18 + 100e18); // genesis + usage
     }
 
     function test_mintUsage_halves_atTierBoundary() public {
         vrt.setMinter(minter);
         vm.prank(minter);
-        vrt.mintUsage(alice, 20_000_000e18); // tier 0 -> emits 20M
-        assertEq(vrt.emitted(), 20_000_000e18);
+        vrt.mintUsage(alice, 47_500_000e18); // tier 0 -> emits 47.5M (= HALVING_STEP)
+        assertEq(vrt.emitted(), 47_500_000e18);
         vm.prank(minter);
         vrt.mintUsage(alice, 100e18); // tier 1: 100 >> 1
-        assertEq(vrt.balanceOf(alice), 20_000_000e18 + 50e18);
+        assertEq(vrt.balanceOf(alice), 47_500_000e18 + 50e18);
     }
 
     function test_mintUsage_clipsAtCap() public {
         vrt.setMinter(minter);
         vm.startPrank(minter);
-        vrt.mintUsage(alice, 20_000_000e18); // emitted 20M, tier now 1
-        vrt.mintUsage(alice, 40_000_000e18); // 40M >> 1 = 20M -> emitted 40M (cap)
-        assertEq(vrt.emitted(), 40_000_000e18);
+        vrt.mintUsage(alice, 47_500_000e18); // emitted 47.5M, tier now 1
+        vrt.mintUsage(alice, 95_000_000e18); // 95M >> 1 = 47.5M -> emitted 95M (cap)
+        assertEq(vrt.emitted(), 95_000_000e18);
         vm.expectRevert(VRT.EmissionExhausted.selector);
         vrt.mintUsage(alice, 1e18);
         vm.stopPrank();
@@ -97,9 +108,10 @@ contract VRTTest is Test {
     // --- redeem + floor invariant ---
 
     function test_redeem_proRata() public {
+        vrt.redeem(vrt.balanceOf(address(this))); // creator burns genesis vs empty vault (0 payout)
         vrt.setMinter(minter);
         vm.prank(minter);
-        vrt.mintUsage(alice, 1_000e18); // alice holds whole supply
+        vrt.mintUsage(alice, 1_000e18); // alice now holds whole supply
         _fundVault(100_000e6);
 
         vm.prank(alice);
@@ -120,8 +132,10 @@ contract VRTTest is Test {
         assertEq(vrt.valuePerVRT(), before); // floor unchanged by an exit
     }
 
-    function test_valuePerVRT_zeroSupply() public view {
-        assertEq(vrt.valuePerVRT(), 0);
+    function test_valuePerVRT_zeroSupply() public {
+        vrt.redeem(vrt.balanceOf(address(this))); // burn genesis -> supply 0
+        assertEq(vrt.totalSupply(), 0);
+        assertEq(vrt.valuePerVRT(), 0); // supply==0 guard
     }
 
     function test_donation_raisesValue() public {
@@ -132,5 +146,24 @@ contract VRTTest is Test {
         uint256 before = vrt.valuePerVRT();
         _fundVault(50_000e6); // unsolicited donation
         assertGt(vrt.valuePerVRT(), before);
+    }
+
+    // --- ERC20Votes (Aragon TokenVoting governance token) ---
+
+    function test_votes_genesisHolderAutoDelegated() public view {
+        // The genesis holder is self-delegated in the constructor, so the 5% premint is
+        // votable immediately without an extra delegate() call.
+        assertEq(vrt.delegates(address(this)), address(this));
+        assertEq(vrt.getVotes(address(this)), 5_000_000e18);
+    }
+
+    function test_votes_usageHolderMustDelegate() public {
+        vrt.setMinter(minter);
+        vm.prank(minter);
+        vrt.mintUsage(alice, 1_000e18);
+        assertEq(vrt.getVotes(alice), 0); // minted but not yet delegated -> no voting power
+        vm.prank(alice);
+        vrt.delegate(alice);
+        assertEq(vrt.getVotes(alice), 1_000e18); // self-delegation activates it
     }
 }

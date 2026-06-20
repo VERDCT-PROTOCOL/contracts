@@ -2,6 +2,8 @@
 pragma solidity 0.8.28;
 
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import {ERC20Votes} from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Votes.sol";
+import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
@@ -11,14 +13,20 @@ import {IVrtVault} from "./interfaces/IVrtVault.sol";
 /// @notice Usage-emitted ERC-20 with a closed USDC treasury. Tokens are minted to
 ///         protocol users (the caller supplies the per-actor base reward; VRT applies
 ///         the halving + cap) and redeemed for a pro-rata share of the vault.
-///         circulatingSupply == totalSupply(): reserve tokens are simply not-yet-minted,
+///         circulatingSupply == totalSupply(): unminted usage reserve is not-yet-minted,
 ///         redeemed tokens are burned (no re-emission — see docs/phase4-vrt-design.md).
+///         totalSupply() starts at GENESIS (the creator's 5% premint), not 0.
 /// @dev    Storage append-only (UUPS retrofit deferred). Non-fee-on-transfer USDC.
-contract VRT is ERC20, Ownable, ReentrancyGuard {
-    /// @notice Total VRT emittable via usage (slice of the 100M fixed supply).
-    uint256 public constant EMISSION_CAP = 40_000_000e18;
-    /// @notice Emission rate halves each time `emitted` crosses a step.
-    uint256 public constant HALVING_STEP = 20_000_000e18;
+///         ERC20Votes (checkpointed voting power) so VRT can be the governance token of
+///         an Aragon TokenVoting DAO directly — holders must self-delegate to activate
+///         votes; the genesis holder is auto-delegated in the constructor.
+contract VRT is ERC20, ERC20Votes, Ownable, ReentrancyGuard {
+    /// @notice Creator premint at genesis = 5% of the 100M fixed supply.
+    uint256 public constant GENESIS = 5_000_000e18;
+    /// @notice Total VRT emittable via usage (the other 95% of the 100M fixed supply).
+    uint256 public constant EMISSION_CAP = 95_000_000e18;
+    /// @notice Emission rate halves each time `emitted` crosses a step (cap = 2 steps).
+    uint256 public constant HALVING_STEP = 47_500_000e18;
 
     IERC20 public immutable usdc;
     IVrtVault public immutable vault;
@@ -37,10 +45,20 @@ contract VRT is ERC20, Ownable, ReentrancyGuard {
 
     constructor(address owner_, IERC20 usdc_, IVrtVault vault_)
         ERC20("VERDCT", "VRT")
+        EIP712("VERDCT", "1")
         Ownable(owner_)
     {
         usdc = usdc_;
         vault = vault_;
+        // The genesis holder self-delegates so the 5% premint counts as voting power
+        // immediately. Usage-minted holders must call delegate() themselves (ERC20Votes).
+        _delegate(owner_, owner_);
+        // Creator's 5% premint. owner_ is the creator. These are plain redeemable VRT
+        // (side-project-scope: no vesting/lock). ponytail: until usage emission fills the
+        // other 95%, owner_ holds >5% of the live totalSupply (100% at deploy) and so can
+        // redeem >5% of the vault early; the share self-corrects toward 5% as usage dilutes.
+        // Add a vesting/lock wrapper only if early-redeem ever becomes a real problem.
+        _mint(owner_, GENESIS);
     }
 
     /// @notice Set once, by owner, after the consuming module is deployed.
@@ -81,5 +99,14 @@ contract VRT is ERC20, Ownable, ReentrancyGuard {
         uint256 share = amount * usdc.balanceOf(address(vault)) / totalSupply();
         _burn(msg.sender, amount);
         vault.pay(msg.sender, share);
+    }
+
+    /// @dev Required override: ERC20 and ERC20Votes both define _update; route through
+    ///      both so mint/burn/transfer also move checkpointed voting power.
+    function _update(address from, address to, uint256 value)
+        internal
+        override(ERC20, ERC20Votes)
+    {
+        super._update(from, to, value);
     }
 }

@@ -61,7 +61,12 @@ contract Deploy is Script {
     ///         deployer of every module is this contract, so all set-once gates pass here.
     function deployAndWire(Config memory c) public returns (Deployed memory d) {
         require(c.usdc != address(0), "usdc unset");
-        address self = address(this);
+        // Owner/wirer must be the broadcasting deployer (msg.sender), NOT address(this):
+        // under `forge script --broadcast` the script contract is ephemeral, so address(this)
+        // would own escrow/vault/vrt at a keyless address and every owner-gated wiring call
+        // would revert. msg.sender matches how ContractRegistry (Ownable(msg.sender)) already
+        // derives its owner, so all 7 contracts end up owned by the same deployer EOA.
+        address self = msg.sender;
 
         // ── deploy (constructor wiring is immutable) ──────────────────────────────
         d.escrow = new EscrowVault(self);

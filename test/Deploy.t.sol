@@ -30,9 +30,18 @@ contract DeployTest is Test {
         });
     }
 
+    /// @dev deployAndWire sets every owner to msg.sender and then makes the owner-gated wiring
+    ///      calls from the Deploy contract itself. So the caller of deployAndWire must BE the
+    ///      Deploy contract — exactly as production `run()` arranges (owner == broadcaster ==
+    ///      the address that issues the wiring txs). Prank as `deployer` to reproduce that.
+    function _deploy(Deploy.Config memory c) internal returns (Deploy.Deployed memory) {
+        vm.prank(address(deployer));
+        return deployer.deployAndWire(c);
+    }
+
     function test_deployWiresEverything() public {
         // deployAndWire runs _assertFullyWired internally; a gap would revert here.
-        Deploy.Deployed memory d = deployer.deployAndWire(_cfg(address(0)));
+        Deploy.Deployed memory d = _deploy(_cfg(address(0)));
         assertEq(d.escrow.controller(), address(d.registry));
         assertEq(d.registry.disputeEngine(), address(d.engine));
         assertEq(address(d.registry.vrt()), address(d.vrt));
@@ -51,14 +60,14 @@ contract DeployTest is Test {
         address creator = makeAddr("creator");
         Deploy.Config memory c = _cfg(address(0));
         c.creator = creator;
-        Deploy.Deployed memory d = deployer.deployAndWire(c);
+        Deploy.Deployed memory d = _deploy(c);
         assertEq(d.vrt.balanceOf(creator), d.vrt.GENESIS(), "creator holds the genesis premint");
         assertEq(d.vrt.balanceOf(address(deployer)), 0, "nothing stranded at the script");
     }
 
     function test_handoffIsTwoStep() public {
         address dao = makeAddr("dao");
-        Deploy.Deployed memory d = deployer.deployAndWire(_cfg(dao));
+        Deploy.Deployed memory d = _deploy(_cfg(dao));
         // transfer started but not yet accepted (Ownable2Step) — script keeps no live admin
         assertEq(d.registry.pendingOwner(), dao);
         assertEq(d.vrtVault.pendingOwner(), dao);
@@ -77,7 +86,7 @@ contract DeployTest is Test {
 
     /// @notice The deployed + wired system runs a full Approval dispute to a verdict.
     function test_deployedSystemRunsDispute() public {
-        Deploy.Deployed memory d = deployer.deployAndWire(_cfg(address(0)));
+        Deploy.Deployed memory d = _deploy(_cfg(address(0)));
         bytes32 domain = keccak256("legal");
         address client = makeAddr("client");
         address provider = makeAddr("provider");

@@ -11,6 +11,7 @@ import {IContractRegistry} from "../src/interfaces/IContractRegistry.sol";
 import {IArbiterRegistry} from "../src/interfaces/IArbiterRegistry.sol";
 import {MissionState, MissionType, Outcome} from "../src/Types.sol";
 import {MockERC20} from "./mocks/MockERC20.sol";
+import {MockVRFCoordinator} from "./mocks/MockVRFCoordinator.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 /// @notice Phase 2 v1 — bilateral mediation (spec §6.3/§6.4). No arbiters.
@@ -33,7 +34,15 @@ contract Phase2Test is Test {
         vault = new EscrowVault(address(this));
         reg = new ContractRegistry(IEscrowVault(address(vault)));
         arb = new ArbiterRegistry();
-        eng = new DisputeEngine(IContractRegistry(address(reg)), IArbiterRegistry(address(arb)));
+        eng = new DisputeEngine(
+            IContractRegistry(address(reg)),
+            IArbiterRegistry(address(arb)),
+            address(new MockVRFCoordinator()), // mediation-only suite never draws a panel
+            bytes32(0),
+            1,
+            2_500_000,
+            3
+        );
         vault.setController(address(reg));
         reg.setDisputeEngine(address(eng)); // deployer (this test) wires the engine
         arb.setUpdater(address(eng)); // engine is the arbiter registry's updater

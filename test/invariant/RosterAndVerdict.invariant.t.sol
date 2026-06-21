@@ -13,6 +13,7 @@ import {
     MissionState, MissionType, VoteRegime, VotingMode, Outcome, IdentityKind, ArbiterStatus
 } from "../../src/Types.sol";
 import {MockERC20} from "../mocks/MockERC20.sol";
+import {MockVRFCoordinator} from "../mocks/MockVRFCoordinator.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 /// @dev Action handler: each call runs ONE full Approval dispute end-to-end (create →
@@ -26,6 +27,7 @@ contract VerdictHandler is Test {
     ContractRegistry public reg;
     DisputeEngine public eng;
     ArbiterRegistry public arb;
+    MockVRFCoordinator public coord;
     MockERC20 public usdc;
 
     address provider = makeAddr("v_provider");
@@ -41,7 +43,10 @@ contract VerdictHandler is Test {
         escrow = new EscrowVault(address(this));
         reg = new ContractRegistry(IEscrowVault(address(escrow)));
         arb = new ArbiterRegistry();
-        eng = new DisputeEngine(IContractRegistry(address(reg)), IArbiterRegistry(address(arb)));
+        coord = new MockVRFCoordinator();
+        eng = new DisputeEngine(
+            IContractRegistry(address(reg)), IArbiterRegistry(address(arb)), address(coord), bytes32(0), 1, 2_500_000, 3
+        );
         escrow.setController(address(reg));
         reg.setDisputeEngine(address(eng));
         arb.setUpdater(address(eng));
@@ -84,7 +89,8 @@ contract VerdictHandler is Test {
 
         eng.openDispute(id); // handler == client, a party
         vm.warp(block.timestamp + eng.MEDIATION_WINDOW() + 1);
-        eng.escalate(id, seed);
+        eng.escalate(id);
+        coord.fulfillLatest(seed); // VRF callback seats the neutral
 
         address[] memory ns = eng.getPanel(id).neutrals;
         for (uint256 i; i < ns.length; i++) {

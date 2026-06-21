@@ -152,14 +152,15 @@ contract ArbiterRegistry {
     ///         engagement). Updater-gated because it mutates status.
     /// @param  domain   sector tag the mission is filed under (from DisputeConfig).
     /// @param  count    neutrals to draw (panelSize - 2 defense).
-    /// @param  seed     caller/keeper-supplied entropy.
+    /// @param  rand     entropy word. CR-1: this is now the Chainlink VRF fulfillment
+    ///                  word supplied by the engine — NOT a caller/keeper seed. The
+    ///                  engine is the sole `updater`, so no external actor can grind it.
     /// @param  excludes addresses barred from the draw.
-    /// @dev    ponytail: O(count·n) over the roster + caller seed mixed with block
-    ///         data. Manipulation ceiling — a proposer/validator can bias prevrandao
-    ///         and the keeper picks the seed; both can nudge selection. Acceptable at
-    ///         side-project scale; swap to Chainlink VRF if panel-capture becomes a
-    ///         real threat. Weighting is by raw reputation (equal at BASE).
-    function drawPanel(bytes32 domain, uint256 count, uint256 seed, address[] calldata excludes)
+    /// @dev    ponytail: O(count·n) over the roster. Entropy is VRF (unpredictable +
+    ///         unbiasable); block.prevrandao/timestamp are deliberately NOT mixed in
+    ///         (mixing them would re-introduce a proposer-biasable component). Weighting
+    ///         is by raw reputation (equal at BASE).
+    function drawPanel(bytes32 domain, uint256 count, uint256 rand, address[] calldata excludes)
         external
         onlyUpdater
         returns (address[] memory chosen)
@@ -169,7 +170,7 @@ contract ArbiterRegistry {
 
         chosen = new address[](count);
         for (uint256 k; k < count; k++) {
-            uint256 idx = _pickIndex(weights, m, seed, domain, k);
+            uint256 idx = _pickIndex(weights, m, rand, domain, k);
             address pick = pool[idx];
             chosen[k] = pick;
             arbiters[pick].status = ArbiterStatus.Engaged;
@@ -205,15 +206,16 @@ contract ArbiterRegistry {
         }
     }
 
-    /// @dev Reputation-weighted index into the live prefix [0, m) of `weights`.
-    function _pickIndex(uint256[] memory weights, uint256 m, uint256 seed, bytes32 domain, uint256 k)
+    /// @dev Reputation-weighted index into the live prefix [0, m) of `weights`. Entropy
+    ///      is the VRF word expanded per-draw via keccak(rand, domain, k) — no block data.
+    function _pickIndex(uint256[] memory weights, uint256 m, uint256 rand, bytes32 domain, uint256 k)
         private
-        view
+        pure
         returns (uint256)
     {
         uint256 total;
         for (uint256 j; j < m; j++) total += weights[j];
-        uint256 r = uint256(keccak256(abi.encode(seed, block.prevrandao, block.timestamp, domain, k))) % total;
+        uint256 r = uint256(keccak256(abi.encode(rand, domain, k))) % total;
         uint256 acc;
         for (uint256 j; j < m; j++) {
             acc += weights[j];

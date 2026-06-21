@@ -8,6 +8,7 @@ import {ArbiterRegistry} from "../src/ArbiterRegistry.sol";
 import {DisputeEngine} from "../src/DisputeEngine.sol";
 import {ArbiterStake} from "../src/ArbiterStake.sol";
 import {MockERC20} from "./mocks/MockERC20.sol";
+import {MockVRFCoordinator} from "./mocks/MockVRFCoordinator.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IEscrowVault} from "../src/interfaces/IEscrowVault.sol";
 import {IContractRegistry} from "../src/interfaces/IContractRegistry.sol";
@@ -25,6 +26,7 @@ contract StakeFallbackTest is Test {
     ArbiterRegistry arb;
     DisputeEngine eng;
     ArbiterStake stake;
+    MockVRFCoordinator coord;
     MockERC20 usdc;
 
     address client = address(0xC1);
@@ -41,7 +43,10 @@ contract StakeFallbackTest is Test {
         vault = new EscrowVault(address(this));
         reg = new ContractRegistry(IEscrowVault(address(vault)));
         arb = new ArbiterRegistry();
-        eng = new DisputeEngine(IContractRegistry(address(reg)), IArbiterRegistry(address(arb)));
+        coord = new MockVRFCoordinator();
+        eng = new DisputeEngine(
+            IContractRegistry(address(reg)), IArbiterRegistry(address(arb)), address(coord), bytes32(0), 1, 2_500_000, 3
+        );
         stake = new ArbiterStake(IERC20(address(usdc)));
 
         vault.setController(address(reg));
@@ -111,7 +116,8 @@ contract StakeFallbackTest is Test {
         eng.openDispute(id);
         vm.warp(block.timestamp + eng.MEDIATION_WINDOW() + 1);
         vm.prank(client);
-        eng.escalate(id, 1);
+        eng.escalate(id);
+        coord.fulfillLatest(1); // VRF callback seats the neutrals
     }
 
     function test_seatedArbitersAreLocked() public {
@@ -158,7 +164,8 @@ contract StakeFallbackTest is Test {
         eng.openDispute(id);
         vm.warp(block.timestamp + eng.MEDIATION_WINDOW() + 1);
         vm.prank(client);
-        eng.escalate(id, 1);
+        eng.escalate(id);
+        coord.fulfillLatest(1); // VRF callback seats the neutrals
     }
 
     function _phase(uint256 id) internal view returns (uint8) {
@@ -182,7 +189,8 @@ contract StakeFallbackTest is Test {
 
         vm.warp(block.timestamp + eng.VOTE_WINDOW() + 1);
         vm.prank(client);
-        eng.resetForAbstention(id, 99);
+        eng.resetForAbstention(id); // slash is synchronous; redraw on the VRF callback
+        coord.fulfillLatest(99);
 
         uint256 slashed = absStakeBefore / 2; // 50e6
         uint256 honest = (slashed * 5000) / 10000; // 25e6 split among 2 diligent
@@ -205,7 +213,8 @@ contract StakeFallbackTest is Test {
         }
         vm.warp(block.timestamp + eng.VOTE_WINDOW() + 1);
         vm.prank(client);
-        eng.resetForAbstention(id, 7);
+        eng.resetForAbstention(id);
+        coord.fulfillLatest(7);
         assertEq(usdc.balanceOf(address(0x5)), sinkBefore + expect);
     }
 
@@ -220,14 +229,15 @@ contract StakeFallbackTest is Test {
         // reset #1 (all abstain) → resets becomes 1, panel redrawn
         vm.warp(block.timestamp + eng.VOTE_WINDOW() + 1);
         vm.prank(client);
-        eng.resetForAbstention(id, 2);
+        eng.resetForAbstention(id); // reset #1 is non-degraded ⇒ VRF redraw
+        coord.fulfillLatest(2);
         assertEq(eng.resets(id), 1);
         assertTrue(_phase(id) != 3); // not yet Decided (Approval re-seats Panel phase)
 
         // reset #2 (all abstain again) → cap reached → degraded resolve to median rung
         vm.warp(block.timestamp + eng.VOTE_WINDOW() + 1);
         vm.prank(client);
-        eng.resetForAbstention(id, 3);
+        eng.resetForAbstention(id); // reset #2: cap reached ⇒ degraded resolve, no VRF draw
 
         assertEq(_phase(id), uint8(3)); // DisputePhase.Decided
         // default ladder median = 50/50 → both parties receive a leg of the escrow
@@ -244,7 +254,8 @@ contract StakeFallbackTest is Test {
         address[] memory before = eng.getPanel(id).neutrals; // 3, none vote → all replaced
         vm.warp(block.timestamp + eng.VOTE_WINDOW() + 1);
         vm.prank(client);
-        eng.resetForAbstention(id, 5);
+        eng.resetForAbstention(id); // non-degraded ⇒ VRF redraw hands locks to replacements
+        coord.fulfillLatest(5);
         address[] memory after_ = eng.getPanel(id).neutrals;
 
         // a leaver (replaced) is unlocked and may withdraw …

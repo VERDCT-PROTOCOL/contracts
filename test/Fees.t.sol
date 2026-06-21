@@ -219,6 +219,113 @@ contract FeesTest is Test {
         assertEq(usdc.balanceOf(address(vrtVault)), 0);
     }
 
+    // ── arbiter fee: % of disputed escrow to the neutral panel on a verdict ─────────
+
+    /// @notice On a real panel verdict the neutral panel is paid arbFeeBps off the top of
+    ///         the escrow; the remainder is split per outcome (and the provider share is
+    ///         still take-rate taxed). Everything sums to the escrow — nothing stranded.
+    function test_arbiterFee_paidToNeutralOnVerdict() public {
+        uint16 ARB = 500; // 5%
+        reg.setArbiterFee(ARB);
+
+        uint256 id = _create();
+        vm.prank(client);
+        eng.setDisputeConfig(
+            id, 3, VoteRegime.Delphi, VotingMode.Standard, DOMAIN, dc, dp, 5, 2, new Outcome[](0)
+        );
+        vm.prank(provider);
+        reg.acceptMission(id);
+        vm.prank(client);
+        eng.openDispute(id);
+        vm.warp(block.timestamp + eng.MEDIATION_WINDOW() + 1);
+        vm.prank(client);
+        eng.escalate(id);
+
+        address neutral = eng.getPanel(id).neutrals[0];
+        uint8 outIdx = 4; // O_max: 100% provider on the remaining base
+        bytes32 salt = bytes32(uint256(1));
+        vm.prank(neutral);
+        eng.commitVote(id, keccak256(abi.encode(outIdx, uint8(2), salt)));
+        vm.prank(neutral);
+        eng.revealVote(id, outIdx, 2, salt);
+
+        uint256 arbFee = ESCROW * ARB / 10_000; // 3_000e6, sole neutral takes it all
+        uint256 base = ESCROW - arbFee; // 57_000e6 split per outcome
+        uint256 takeRate = base * FEE_BPS / 10_000; // 1_425e6 skimmed from provider
+        assertEq(usdc.balanceOf(neutral), arbFee, "neutral paid the arbiter fee");
+        assertEq(usdc.balanceOf(provider), base - takeRate, "provider: base minus take-rate");
+        assertEq(usdc.balanceOf(address(vrtVault)), takeRate, "vault backed by take-rate only");
+        assertEq(usdc.balanceOf(client), 0, "O_max: client gets nothing");
+        // conservation: arbFee + provider net + take-rate == escrow
+        assertEq(usdc.balanceOf(neutral) + usdc.balanceOf(provider) + usdc.balanceOf(address(vrtVault)), ESCROW);
+        assertEq(escrow.balanceOf(id), 0, "escrow fully drained");
+    }
+
+    function test_setArbiterFee_onlyOwner() public {
+        vm.prank(client);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, client));
+        reg.setArbiterFee(500);
+    }
+
+    function test_setArbiterFee_cappedAntiRug() public {
+        uint16 overCap = reg.MAX_FEE_BPS() + 1; // evaluate the getter before arming
+        vm.expectRevert(ContractRegistry.BadFee.selector);
+        reg.setArbiterFee(overCap);
+    }
+
+    // ── ME-5: a never-escalated dispute can't stay frozen forever ───────────────────
+
+    /// @notice After STALE_GRACE past the mediation deadline, a dispute that was never
+    ///         escalated (e.g. a domain too thin to seat a panel) is forced to the median
+    ///         rung by either party — and pays NO arbiter fee (no panel deliberated).
+    function test_forceResolveStale_resolvesToMedianNoArbiterFee() public {
+        reg.setArbiterFee(500); // even with a fee set, the stale path pays no arbiters
+        uint256 id = _create();
+        vm.prank(client);
+        eng.setDisputeConfig(
+            id, 3, VoteRegime.Delphi, VotingMode.Standard, DOMAIN, dc, dp, 5, 2, new Outcome[](0)
+        );
+        vm.prank(provider);
+        reg.acceptMission(id);
+        vm.prank(client);
+        eng.openDispute(id);
+
+        // not yet: still within mediation + grace
+        vm.warp(block.timestamp + eng.MEDIATION_WINDOW() + 1);
+        vm.prank(client);
+        vm.expectRevert(DisputeEngine.DeadlineNotReached.selector);
+        eng.forceResolveStale(id);
+
+        vm.warp(block.timestamp + eng.STALE_GRACE());
+        vm.prank(provider);
+        eng.forceResolveStale(id);
+
+        // default ladder mid (index 2) = 50/50; provider share take-rate taxed
+        assertEq(uint8(_state(id)), uint8(MissionState.Resolved));
+        uint256 half = ESCROW / 2; // 30_000e6 each side
+        uint256 takeRate = half * FEE_BPS / 10_000; // 750e6
+        assertEq(usdc.balanceOf(client), half, "client gets the median refund");
+        assertEq(usdc.balanceOf(provider), half - takeRate, "provider: median minus take-rate");
+        assertEq(usdc.balanceOf(dc), 0, "no arbiter paid on the stale path");
+        assertEq(escrow.balanceOf(id), 0, "escrow fully drained");
+    }
+
+    function test_forceResolveStale_onlyParty() public {
+        uint256 id = _create();
+        vm.prank(client);
+        eng.setDisputeConfig(
+            id, 3, VoteRegime.Delphi, VotingMode.Standard, DOMAIN, dc, dp, 5, 2, new Outcome[](0)
+        );
+        vm.prank(provider);
+        reg.acceptMission(id);
+        vm.prank(client);
+        eng.openDispute(id);
+        vm.warp(block.timestamp + eng.MEDIATION_WINDOW() + eng.STALE_GRACE() + 1);
+        vm.prank(makeAddr("stranger"));
+        vm.expectRevert(DisputeEngine.NotParty.selector);
+        eng.forceResolveStale(id);
+    }
+
     function _state(uint256 id) internal view returns (MissionState s) {
         (,, s) = reg.missionParties(id);
     }

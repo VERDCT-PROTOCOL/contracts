@@ -22,6 +22,14 @@ interface IContractRegistry {
     ///      DisputeEngine. The registry — not the engine — touches funds.
     function resolveDispute(uint256 id, Outcome calldata outcome) external;
 
+    /// @dev Verdict variant of resolveDispute: first carves an arbiter fee (arbFeeBps ×
+    ///      escrow) off the top and pays it equally to `neutrals`, then splits the
+    ///      remainder per `outcome`. Used only on a real panel verdict (mediation
+    ///      settlement + degraded resolve use resolveDispute — no panel deliberated, no
+    ///      fee). Caller-gated to the DisputeEngine.
+    function resolveDisputeWithArbiters(uint256 id, Outcome calldata outcome, address[] calldata neutrals)
+        external;
+
     /// @dev Best-effort VRT usage reward to a verdict participant. Caller-gated to the
     ///      DisputeEngine. The registry is the protocol's sole VRT minter, so arbiter
     ///      emission is routed through it to keep the token's single-minter invariant.

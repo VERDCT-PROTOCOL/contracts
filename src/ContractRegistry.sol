@@ -47,6 +47,14 @@ contract ContractRegistry is IContractRegistry, Ownable2Step {
     uint16 public feeBps;
     address public feeSink; // the VrtVault (a plain USDC holder; donations welcome)
 
+    /// @notice Arbitration fee skimmed off the top of a DISPUTED escrow and split equally
+    ///         among the neutral panel on a real verdict (spec §7: neutrals "payées par
+    ///         l'escrow commun"). Carved before the client/provider split; only the panel
+    ///         verdict path pays it (mediation settlement + degraded resolve pay nothing).
+    ///         Owner-governed, hard-capped at MAX_FEE_BPS; zero ⇒ no arbiter fee (default,
+    ///         so arbiters earn only their VRT usage reward until the DAO turns it on).
+    uint16 public arbFeeBps;
+
     /// @dev Aggregate owned here — other modules never read these fields directly.
     struct Mission {
         MissionType missionType;
@@ -114,6 +122,8 @@ contract ContractRegistry is IContractRegistry, Ownable2Step {
     event VrtSet(address indexed vrt);
     event FeeSet(uint16 feeBps, address indexed feeSink);
     event FeeTaken(uint256 indexed id, uint256 amount);
+    event ArbiterFeeSet(uint16 arbFeeBps);
+    event ArbitersPaid(uint256 indexed id, uint256 total, uint256 count);
     event Disputed(uint256 indexed id);
     event DisputeResolved(uint256 indexed id, uint256 refundToClient, uint256 payToProvider, uint16 providerPenaltyBps);
 
@@ -157,6 +167,16 @@ contract ContractRegistry is IContractRegistry, Ownable2Step {
         feeBps = bps;
         feeSink = sink;
         emit FeeSet(bps, sink);
+    }
+
+    /// @notice Set the arbitration fee — the % of a disputed escrow paid to the neutral panel
+    ///         on a verdict. Owner-only (deployer pre-handoff, Aragon DAO after), hard-capped
+    ///         at MAX_FEE_BPS (anti-rug, re-callable). Zero switches it off (arbiters then earn
+    ///         only their VRT usage reward). Defense arbiters are paid off-chain by their party.
+    function setArbiterFee(uint16 bps) external onlyOwner {
+        if (bps > MAX_FEE_BPS) revert BadFee();
+        arbFeeBps = bps;
+        emit ArbiterFeeSet(bps);
     }
 
     /// @notice Client creates and funds a mission. Client must approve the VAULT
@@ -340,19 +360,64 @@ contract ContractRegistry is IContractRegistry, Ownable2Step {
     function resolveDispute(uint256 id, Outcome calldata outcome) external onlyDisputeEngine {
         Mission storage m = missions[id];
         if (m.state != MissionState.Disputed) revert WrongState();
-        // ponytail: residual→client; swap to a treasury address when one exists (Phase 4+).
+        _checkOutcome(outcome);
+        m.state = MissionState.Resolved; // effect before interactions (CEI)
+        _settle(id, m, outcome, m.escrowAmount);
+    }
+
+    /// @notice Verdict variant: carve the arbiter fee off the top, pay the neutral panel
+    ///         equally, then split the remaining escrow per `outcome`. Only the real panel
+    ///         path calls this; mediation settlement + degraded resolve use resolveDispute
+    ///         (no panel deliberated ⇒ no arbiter fee).
+    function resolveDisputeWithArbiters(uint256 id, Outcome calldata outcome, address[] calldata neutrals)
+        external
+        onlyDisputeEngine
+    {
+        Mission storage m = missions[id];
+        if (m.state != MissionState.Disputed) revert WrongState();
+        _checkOutcome(outcome);
+        m.state = MissionState.Resolved; // CEI: state flipped before any vault interaction
+        uint256 base = _payArbiters(id, m, neutrals);
+        _settle(id, m, outcome, base);
+    }
+
+    /// @dev Outcome bps must sum to exactly 1e4 (dust-free). residual→client absorbs the
+    ///      integer-division remainder in _settle.
+    /// ponytail: residual→client; swap to a treasury address when one exists (Phase 4+).
+    function _checkOutcome(Outcome calldata outcome) internal pure {
         if (
             uint256(outcome.refundClientBps) + outcome.payProviderBps + outcome.providerPenaltyBps
                 != 10_000
         ) revert BadOutcome();
+    }
 
-        m.state = MissionState.Resolved; // effect before interactions (CEI)
+    /// @dev Pay each neutral an equal share of (arbFeeBps × escrow), off the top, and return
+    ///      the `base` left for the client/provider split. The undistributed rounding dust
+    ///      stays in `base` (so it flows to the parties) — releases sum to exactly the escrow,
+    ///      nothing stranded. No-op (returns full escrow) when the fee is off or no neutrals.
+    function _payArbiters(uint256 id, Mission storage m, address[] calldata neutrals)
+        internal
+        returns (uint256 base)
+    {
         uint256 escrow = m.escrowAmount;
-        uint256 pay = (escrow * outcome.payProviderBps) / 10_000;
-        // client gets refund + penalty residual; residual absorbs integer-division dust
-        // so the three releases sum to exactly `escrow` (nothing stranded).
-        uint256 toClient = escrow - pay;
+        uint256 len = neutrals.length;
+        if (arbFeeBps == 0 || len == 0) return escrow;
+        uint256 share = (escrow * arbFeeBps / 10_000) / len;
+        if (share == 0) return escrow;
+        for (uint256 i; i < len; ++i) {
+            vault.release(id, neutrals[i], share);
+        }
+        uint256 distributed = share * len;
+        emit ArbitersPaid(id, distributed, len);
+        return escrow - distributed;
+    }
 
+    /// @dev Split `base` of the escrow: provider gets payProviderBps (taxed by the take-rate
+    ///      skim), client gets the rest (refund + penalty residual + any arbiter-fee dust).
+    ///      Caller has already flipped state to Resolved (CEI). The releases sum to `base`.
+    function _settle(uint256 id, Mission storage m, Outcome calldata outcome, uint256 base) internal {
+        uint256 pay = (base * outcome.payProviderBps) / 10_000;
+        uint256 toClient = base - pay;
         if (toClient > 0) vault.release(id, m.client, toClient);
         // the provider's share is taxed; the client refund/penalty residual is not.
         uint256 net = _skimFee(id, pay);

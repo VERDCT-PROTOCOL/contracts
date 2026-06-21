@@ -24,6 +24,7 @@ contract DeployTest is Test {
         return Deploy.Config({
             usdc: address(usdc),
             feeBps: 250,
+            arbFeeBps: 500,
             dao: dao
         });
     }

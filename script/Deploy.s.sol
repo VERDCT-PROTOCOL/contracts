@@ -28,6 +28,7 @@ contract Deploy is Script {
     struct Config {
         address usdc; // external token (USDC on Arbitrum)
         uint16 feeBps; // protocol take-rate (0 ⇒ skip)
+        uint16 arbFeeBps; // arbiter fee: % of disputed escrow to the neutral panel (0 ⇒ skip)
         address dao; // ownership handoff target (0 ⇒ skip handoff)
     }
 
@@ -45,6 +46,7 @@ contract Deploy is Script {
         Config memory c = Config({
             usdc: vm.envAddress("USDC"),
             feeBps: uint16(vm.envOr("FEE_BPS", uint256(250))),
+            arbFeeBps: uint16(vm.envOr("ARB_FEE_BPS", uint256(500))), // 5% to the neutral panel
             dao: vm.envOr("DAO", address(0))
         });
         vm.startBroadcast();
@@ -80,6 +82,7 @@ contract Deploy is Script {
         d.vrt.setMinter(address(d.registry)); // BEFORE setVrt (I-1)
         d.registry.setVrt(address(d.vrt));
         if (c.feeBps > 0) d.registry.setFee(c.feeBps, address(d.vrtVault));
+        if (c.arbFeeBps > 0) d.registry.setArbiterFee(c.arbFeeBps);
 
         _assertFullyWired(d, c);
 

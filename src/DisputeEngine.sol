@@ -52,6 +52,10 @@ contract DisputeEngine {
     /// @notice Per-round window an arbiter has to act before being treated as
     ///         abstaining (§7 "abstention = faute grave"). Side-project default.
     uint64 public constant VOTE_WINDOW = 7 days;
+    /// @notice ME-5: grace past the mediation deadline after which a never-escalated dispute
+    ///         (e.g. a domain too thin to ever seat a panel) can be forced to the consented
+    ///         median rung — so the escrow can't stay frozen forever. Generous on purpose.
+    uint64 public constant STALE_GRACE = 30 days;
     /// @notice Tier-0 VRT base reward per seated panel member on a verdict (the registry,
     ///         as VRT's minter, applies the halving + cap and swallows any failure).
     uint256 internal constant ARBITER_REWARD = 3e18;
@@ -353,6 +357,31 @@ contract DisputeEngine {
         emit Escalated(id, neutrals);
     }
 
+    /// @notice ME-5 anti-freeze: a dispute still in Mediation `STALE_GRACE` past its deadline
+    ///         could never be escalated (e.g. its domain has too few arbiters to seat a panel)
+    ///         — `escalate` would revert forever, stranding the escrow. Any party resolves it
+    ///         to the MEDIAN rung of the pre-agreed ladder (the same consented Schelling point
+    ///         as the degraded path), so funds always exit.
+    /// @dev    Mediation phase ⇒ no panel was ever seated, so there is nothing to unlock.
+    ///         ponytail: the grace window + Mediation gate is the whole guard — a party that
+    ///         wanted a real panel had STALE_GRACE to escalate, and the median is consented
+    ///         either way. Upgrade path: gate on an on-chain "domain too thin" check if abused.
+    function forceResolveStale(uint256 id) external {
+        (address client, address provider, MissionState state) = registry.missionParties(id);
+        if (msg.sender != client && msg.sender != provider) revert NotParty();
+        if (state != MissionState.Disputed) revert WrongState();
+        if (phase[id] != DisputePhase.Mediation) revert WrongPhase(); // never escalated
+        DisputeConfig storage c = _config[id];
+        if (!c.set) revert BadConfig(); // need a consented ladder to fall back to
+        uint64 dl = mediationDeadline[id];
+        if (dl == 0 || block.timestamp < dl + STALE_GRACE) revert DeadlineNotReached();
+
+        uint8 mid = uint8(c.outcomes.length / 2); // ≤7 rungs ⇒ never truncates
+        phase[id] = DisputePhase.Decided;
+        registry.resolveDispute(id, c.outcomes[mid]);
+        emit Decided(id, mid);
+    }
+
     /// @dev CR-1 draw entropy: block data + a monotonic nonce (so escalate-then-reset in one
     ///      block don't repeat). NOT caller-supplied — removes the off-chain grinding vector.
     function _nextRand(uint256 id) private returns (uint256) {
@@ -542,7 +571,9 @@ contract DisputeEngine {
     function _decide(uint256 id, uint8 outcomeIndex) private {
         phase[id] = DisputePhase.Decided;
         Outcome memory o = _config[id].outcomes[outcomeIndex];
-        registry.resolveDispute(id, o);
+        // pay the deliberating neutrals their escrow-funded fee (arbFeeBps), then split the
+        // remainder per outcome. _rewardPanel still mints the VRT usage bonus on top.
+        registry.resolveDisputeWithArbiters(id, o, _panel[id].neutrals);
         _rewardPanel(id);
         _unlockPanel(id);
         emit Decided(id, outcomeIndex);

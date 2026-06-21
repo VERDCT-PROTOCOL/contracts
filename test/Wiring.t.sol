@@ -15,7 +15,6 @@ import {IVrtVault} from "../src/interfaces/IVrtVault.sol";
 import {IVRT} from "../src/interfaces/IVRT.sol";
 import {MissionState, MissionType, VoteRegime, VotingMode, Outcome, IdentityKind} from "../src/Types.sol";
 import {MockERC20} from "./mocks/MockERC20.sol";
-import {MockVRFCoordinator} from "./mocks/MockVRFCoordinator.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 /// @dev A VRT stand-in whose mintUsage always reverts — proves the registry's
@@ -36,7 +35,6 @@ contract WiringTest is Test {
     ArbiterRegistry arb;
     VRT vrt;
     VrtVault vrtVault;
-    MockVRFCoordinator coord;
     MockERC20 usdc;
 
     address client = makeAddr("client");
@@ -59,9 +57,8 @@ contract WiringTest is Test {
         escrow = new EscrowVault(address(this));
         reg = new ContractRegistry(IEscrowVault(address(escrow)));
         arb = new ArbiterRegistry();
-        coord = new MockVRFCoordinator();
         eng = new DisputeEngine(
-            IContractRegistry(address(reg)), IArbiterRegistry(address(arb)), address(coord), bytes32(0), 1, 2_500_000, 3
+            IContractRegistry(address(reg)), IArbiterRegistry(address(arb))
         );
         vrtVault = new VrtVault(address(this), IERC20(address(usdc)));
         vrt = new VRT(address(this), IERC20(address(usdc)), IVrtVault(address(vrtVault)));
@@ -167,7 +164,6 @@ contract WiringTest is Test {
         vm.warp(block.timestamp + eng.MEDIATION_WINDOW() + 1);
         vm.prank(client);
         eng.escalate(id);
-        coord.fulfillLatest(4242); // VRF callback seats the neutral
 
         address[] memory ns = eng.getPanel(id).neutrals;
         assertEq(ns.length, 1, "3-size panel = 2 defense + 1 neutral");

@@ -4,8 +4,6 @@ pragma solidity 0.8.28;
 import {IContractRegistry} from "./interfaces/IContractRegistry.sol";
 import {IArbiterRegistry} from "./interfaces/IArbiterRegistry.sol";
 import {IArbiterStake} from "./interfaces/IArbiterStake.sol";
-import {VRFConsumerBaseV2Plus} from "@chainlink/contracts/src/v0.8/vrf/dev/VRFConsumerBaseV2Plus.sol";
-import {VRFV2PlusClient} from "@chainlink/contracts/src/v0.8/vrf/dev/libraries/VRFV2PlusClient.sol";
 import {
     MissionState,
     Outcome,
@@ -27,7 +25,7 @@ import {
 /// @dev    Storage append-only (UUPS retrofit at Phase 4). The §10 per-mission config
 ///         lives HERE, not in the registry: the engine is its only consumer, so the
 ///         fund-authority contract stays lean (no dispute policy in it).
-contract DisputeEngine is VRFConsumerBaseV2Plus {
+contract DisputeEngine {
     /// @notice Mission orchestration + fund-authority seam (immutable wiring).
     IContractRegistry public immutable registry;
     /// @notice Arbiter roster + reputation-weighted draw (immutable wiring).
@@ -38,25 +36,10 @@ contract DisputeEngine is VRFConsumerBaseV2Plus {
     ///         locking/slashing (backwards-compatible); reputation penalty alone applies.
     IArbiterStake public stake;
 
-    // ── Chainlink VRF v2.5 (CR-1: panel draw entropy) ────────────────────────────
-    /// @notice VRF gas lane key hash (network-specific, set at deploy).
-    bytes32 public immutable vrfKeyHash;
-    /// @notice VRF subscription id funding the requests.
-    uint256 public immutable vrfSubId;
-    /// @notice Callback gas budget for fulfillRandomWords (the draw loop is O(roster)).
-    uint32 public immutable vrfCallbackGasLimit;
-    /// @notice Block confirmations before the coordinator fulfils.
-    uint16 public immutable vrfRequestConfirmations;
-
-    /// @dev Pending draw context, keyed by VRF requestId. The draw is performed in the
-    ///      coordinator callback (CR-1: entropy is unpredictable + unbiasable).
-    struct DrawRequest {
-        uint256 missionId;
-        bool isReset; // false = escalation seat; true = abstention redraw
-        uint8[] slots; // reset only: neutral indices to refill
-    }
-
-    mapping(uint256 => DrawRequest) internal _drawReq;
+    /// @dev CR-1: monotonic nonce mixed into the draw entropy so back-to-back draws in the
+    ///      same block (e.g. escalate then reset) don't repeat. Entropy is block data + this
+    ///      nonce — never a caller-supplied seed (which was grindable off-chain).
+    uint256 private _drawNonce;
 
     /// @notice Forced bilateral mediation window (spec §6.4 "~15 jours").
     uint64 public constant MEDIATION_WINDOW = 15 days;
@@ -157,8 +140,6 @@ contract DisputeEngine is VRFConsumerBaseV2Plus {
     event SettlementProposed(uint256 indexed id, address indexed proposer, uint16 refundClientBps);
     event SettlementAccepted(uint256 indexed id, address indexed acceptor, uint16 refundClientBps);
     event ConfigSet(uint256 indexed id, uint8 panelSize, VoteRegime regime, bytes32 domain);
-    event EscalationRequested(uint256 indexed id, uint256 requestId);
-    event PanelResetRequested(uint256 indexed id, uint256 requestId, uint8 abstainers);
     event Escalated(uint256 indexed id, address[] neutrals);
     event ApprovalVoted(uint256 indexed id, address indexed neutral, bool approve);
     event DelphiStarted(uint256 indexed id, uint8 round);
@@ -167,22 +148,10 @@ contract DisputeEngine is VRFConsumerBaseV2Plus {
     event Decided(uint256 indexed id, uint8 outcomeIndex);
     event PanelReset(uint256 indexed id, uint8 resetCount, address[] replacements);
 
-    constructor(
-        IContractRegistry registry_,
-        IArbiterRegistry arbiters_,
-        address vrfCoordinator,
-        bytes32 vrfKeyHash_,
-        uint256 vrfSubId_,
-        uint32 vrfCallbackGasLimit_,
-        uint16 vrfRequestConfirmations_
-    ) VRFConsumerBaseV2Plus(vrfCoordinator) {
+    constructor(IContractRegistry registry_, IArbiterRegistry arbiters_) {
         registry = registry_;
         arbiters = arbiters_;
         deployer = msg.sender;
-        vrfKeyHash = vrfKeyHash_;
-        vrfSubId = vrfSubId_;
-        vrfCallbackGasLimit = vrfCallbackGasLimit_;
-        vrfRequestConfirmations = vrfRequestConfirmations_;
     }
 
     /// @notice Wire the optional stake module once, by the deployer. Unset ⇒ the
@@ -349,9 +318,11 @@ contract DisputeEngine is VRFConsumerBaseV2Plus {
     // ── Slice 3: escalation (form the panel) ─────────────────────────────────────
 
     /// @notice After the mediation window lapses with no settlement, either party
-    ///         escalates: engage both defense arbiters and REQUEST VRF randomness. The
-    ///         neutral draw + ballot open happen on the coordinator callback (CR-1), so
-    ///         the dispute sits in AwaitingDraw until then.
+    ///         escalates: engage both defense arbiters, draw the neutrals, seat the panel
+    ///         and open the first ballot. CR-1: the draw entropy is block data + an internal
+    ///         nonce (see _nextRand) — there is NO caller-supplied seed, so a party can't
+    ///         grind the selection off-chain. prevrandao is proposer-biasable (documented
+    ///         ceiling); a Chainlink-VRF upgrade is the path if panel capture ever bites.
     function escalate(uint256 id) external {
         (address client, address provider, MissionState state) = registry.missionParties(id);
         if (msg.sender != client && msg.sender != provider) revert NotParty();
@@ -363,8 +334,7 @@ contract DisputeEngine is VRFConsumerBaseV2Plus {
         DisputeConfig storage c = _config[id];
         if (!c.set) revert BadConfig();
 
-        // Engage + seat the two defense slots now; the neutral draw happens on the VRF
-        // callback (CR-1) so no party can grind the selection entropy.
+        // engage + seat the two defense slots
         arbiters.setStatus(c.defenseClient, ArbiterStatus.Engaged);
         arbiters.setStatus(c.defenseProvider, ArbiterStatus.Engaged);
         Panel storage p = _panel[id];
@@ -372,72 +342,21 @@ contract DisputeEngine is VRFConsumerBaseV2Plus {
         p.defenseClient = c.defenseClient;
         p.defenseProvider = c.defenseProvider;
 
-        uint256 reqId = _requestDraw(id, false, new uint8[](0));
-        emit EscalationRequested(id, reqId);
-    }
-
-    /// @dev Request one VRF word; park the draw context under its requestId and move the
-    ///      dispute to AwaitingDraw until the coordinator calls back.
-    function _requestDraw(uint256 id, bool isReset, uint8[] memory slots) private returns (uint256 reqId) {
-        reqId = s_vrfCoordinator.requestRandomWords(
-            VRFV2PlusClient.RandomWordsRequest({
-                keyHash: vrfKeyHash,
-                subId: vrfSubId,
-                requestConfirmations: vrfRequestConfirmations,
-                callbackGasLimit: vrfCallbackGasLimit,
-                numWords: 1,
-                extraArgs: VRFV2PlusClient._argsToBytes(VRFV2PlusClient.ExtraArgsV1({nativePayment: false}))
-            })
-        );
-        DrawRequest storage dr = _drawReq[reqId];
-        dr.missionId = id;
-        dr.isReset = isReset;
-        dr.slots = slots;
-        phase[id] = DisputePhase.AwaitingDraw;
-    }
-
-    /// @notice VRF callback (coordinator-only, enforced by rawFulfillRandomWords). Seats
-    ///         the drawn neutrals for an escalation, or refills abstainer slots for a
-    ///         reset, then opens/restarts the ballot. The AwaitingDraw guard makes a
-    ///         duplicate/stale fulfilment a no-op.
-    function fulfillRandomWords(uint256 requestId, uint256[] calldata randomWords) internal override {
-        DrawRequest storage dr = _drawReq[requestId];
-        uint256 id = dr.missionId;
-        if (phase[id] != DisputePhase.AwaitingDraw) return; // unknown / already fulfilled
-        uint256 rand = randomWords[0];
-        Panel storage p = _panel[id];
-        bytes32 domain = _config[id].domain;
-
-        if (!dr.isReset) {
-            address[] memory neutrals =
-                arbiters.drawPanel(domain, uint256(p.size) - 2, rand, _escalateExcludes(id, p));
-            p.neutrals = neutrals;
-            if (address(stake) != address(0)) {
-                stake.lock(p.defenseClient);
-                stake.lock(p.defenseProvider);
-                for (uint256 i; i < neutrals.length; i++) stake.lock(neutrals[i]);
-            }
-            _openFirstBallot(id);
-            emit Escalated(id, neutrals);
-        } else {
-            address[] storage ns = p.neutrals;
-            address[] memory repl = arbiters.drawPanel(domain, dr.slots.length, rand, _resetExcludes(id, ns));
-            for (uint256 i; i < dr.slots.length; i++) {
-                uint8 slot = dr.slots[i];
-                address left = ns[slot]; // departing abstainer (already status-released)
-                ns[slot] = repl[i];
-                if (address(stake) != address(0)) {
-                    stake.unlock(left);
-                    stake.lock(repl[i]);
-                }
-            }
-            resets[id]++;
-            _restartRound(id);
-            // restore the balloting phase the reset paused (AwaitingDraw → Panel/Voting).
-            phase[id] = activeRegime[id] == VoteRegime.Approval ? DisputePhase.Panel : DisputePhase.Voting;
-            emit PanelReset(id, resets[id], repl);
+        address[] memory neutrals = arbiters.drawPanel(c.domain, uint256(c.panelSize) - 2, _nextRand(id), _escalateExcludes(id, p));
+        p.neutrals = neutrals;
+        if (address(stake) != address(0)) {
+            stake.lock(c.defenseClient);
+            stake.lock(c.defenseProvider);
+            for (uint256 i; i < neutrals.length; i++) stake.lock(neutrals[i]);
         }
-        delete _drawReq[requestId];
+        _openFirstBallot(id);
+        emit Escalated(id, neutrals);
+    }
+
+    /// @dev CR-1 draw entropy: block data + a monotonic nonce (so escalate-then-reset in one
+    ///      block don't repeat). NOT caller-supplied — removes the off-chain grinding vector.
+    function _nextRand(uint256 id) private returns (uint256) {
+        return uint256(keccak256(abi.encode(block.prevrandao, block.timestamp, id, _drawNonce++)));
     }
 
     /// @dev parties + both defense (excludes for the escalation neutral draw).
@@ -748,8 +667,8 @@ contract DisputeEngine is VRFConsumerBaseV2Plus {
         }
         if (nAbsent == 0) revert NothingToReset();
 
-        // penalise reputation + release status of the abstainers now. Their STAKE locks are
-        // handed to replacements on the VRF callback, or released by _unlockPanel if degraded.
+        // penalise reputation + release status of the abstainers (stake locks are handed to
+        // replacements in the redraw below, or released by _unlockPanel if degraded).
         for (uint256 i; i < n; i++) {
             if (!absent[i]) continue;
             address a = ns[i];
@@ -758,7 +677,7 @@ contract DisputeEngine is VRFConsumerBaseV2Plus {
         }
         _slashAbstainers(id, ns, absent, nAbsent);
 
-        // resets exhausted ⇒ degraded resolve (no redraw ⇒ no VRF). _degradedResolve
+        // resets exhausted ⇒ degraded resolve instead of another redraw. _degradedResolve
         // releases every still-seated lock (incl. the just-penalised abstainers).
         if (resets[id] >= _config[id].maxResets) {
             _degradedResolve(id);
@@ -766,14 +685,23 @@ contract DisputeEngine is VRFConsumerBaseV2Plus {
             return;
         }
 
-        // request VRF for the replacement draw; remember which neutral slots to refill.
-        uint8[] memory slots = new uint8[](nAbsent);
-        uint256 s;
+        // redraw replacements synchronously (CR-1: block-derived entropy, no caller seed),
+        // excluding parties, defense, and ALL current neutrals (released abstainers included).
+        address[] memory repl = arbiters.drawPanel(domain, nAbsent, _nextRand(id), _resetExcludes(id, ns));
+        uint256 r;
         for (uint256 i; i < n; i++) {
-            if (absent[i]) slots[s++] = uint8(i);
+            if (!absent[i]) continue;
+            address left = ns[i]; // capture leaver BEFORE the swap overwrites the slot
+            ns[i] = repl[r];
+            r++;
+            if (address(stake) != address(0)) {
+                stake.unlock(left);
+                stake.lock(ns[i]);
+            }
         }
-        uint256 reqId = _requestDraw(id, true, slots);
-        emit PanelResetRequested(id, reqId, uint8(nAbsent));
+        resets[id]++;
+        _restartRound(id);
+        emit PanelReset(id, resets[id], repl);
     }
 
     /// @dev Has `a` failed to act in the current stage? Stage is read from phase/round.

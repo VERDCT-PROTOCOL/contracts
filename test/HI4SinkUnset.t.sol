@@ -8,7 +8,6 @@ import {ArbiterRegistry} from "../src/ArbiterRegistry.sol";
 import {DisputeEngine} from "../src/DisputeEngine.sol";
 import {ArbiterStake} from "../src/ArbiterStake.sol";
 import {MockERC20} from "./mocks/MockERC20.sol";
-import {MockVRFCoordinator} from "./mocks/MockVRFCoordinator.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IEscrowVault} from "../src/interfaces/IEscrowVault.sol";
 import {IContractRegistry} from "../src/interfaces/IContractRegistry.sol";
@@ -24,7 +23,6 @@ contract HI4SinkUnsetTest is Test {
     ArbiterRegistry arb;
     DisputeEngine eng;
     ArbiterStake stake;
-    MockVRFCoordinator coord;
     MockERC20 usdc;
 
     address client = address(0xC1);
@@ -38,9 +36,8 @@ contract HI4SinkUnsetTest is Test {
         vault = new EscrowVault(address(this));
         reg = new ContractRegistry(IEscrowVault(address(vault)));
         arb = new ArbiterRegistry();
-        coord = new MockVRFCoordinator();
         eng = new DisputeEngine(
-            IContractRegistry(address(reg)), IArbiterRegistry(address(arb)), address(coord), bytes32(0), 1, 2_500_000, 3
+            IContractRegistry(address(reg)), IArbiterRegistry(address(arb))
         );
         stake = new ArbiterStake(IERC20(address(usdc)));
 
@@ -89,7 +86,6 @@ contract HI4SinkUnsetTest is Test {
         vm.warp(block.timestamp + eng.MEDIATION_WINDOW() + 1);
         vm.prank(client);
         eng.escalate(id);
-        coord.fulfillLatest(1);
 
         address[] memory ns = eng.getPanel(id).neutrals; // 3 neutrals
         vm.prank(ns[0]);
@@ -99,7 +95,6 @@ contract HI4SinkUnsetTest is Test {
         // window lapses → reset MUST NOT revert despite the unset sink
         vm.warp(block.timestamp + eng.VOTE_WINDOW() + 1);
         eng.resetForAbstention(id); // would previously revert ZeroSink
-        coord.fulfillLatest(2);
 
         assertEq(eng.resets(id), 1, "reset did not complete");
         // monetary slash skipped (no sink) — stake intact ...

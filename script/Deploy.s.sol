@@ -27,11 +27,6 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 contract Deploy is Script {
     struct Config {
         address usdc; // external token (USDC on Arbitrum)
-        address vrfCoordinator; // Chainlink VRF v2.5 coordinator
-        bytes32 vrfKeyHash; // VRF gas lane
-        uint256 vrfSubId; // funded VRF subscription
-        uint32 vrfCallbackGasLimit; // fulfillRandomWords budget
-        uint16 vrfRequestConfirmations; // VRF confirmations
         uint16 feeBps; // protocol take-rate (0 ⇒ skip)
         address dao; // ownership handoff target (0 ⇒ skip handoff)
     }
@@ -49,11 +44,6 @@ contract Deploy is Script {
     function run() external returns (Deployed memory d) {
         Config memory c = Config({
             usdc: vm.envAddress("USDC"),
-            vrfCoordinator: vm.envAddress("VRF_COORDINATOR"),
-            vrfKeyHash: vm.envBytes32("VRF_KEY_HASH"),
-            vrfSubId: vm.envUint("VRF_SUB_ID"),
-            vrfCallbackGasLimit: uint32(vm.envOr("VRF_CALLBACK_GAS_LIMIT", uint256(2_500_000))),
-            vrfRequestConfirmations: uint16(vm.envOr("VRF_REQUEST_CONFIRMATIONS", uint256(3))),
             feeBps: uint16(vm.envOr("FEE_BPS", uint256(250))),
             dao: vm.envOr("DAO", address(0))
         });
@@ -67,22 +57,13 @@ contract Deploy is Script {
     ///         deployer of every module is this contract, so all set-once gates pass here.
     function deployAndWire(Config memory c) public returns (Deployed memory d) {
         require(c.usdc != address(0), "usdc unset");
-        require(c.vrfCoordinator != address(0), "vrfCoordinator unset");
         address self = address(this);
 
         // ── deploy (constructor wiring is immutable) ──────────────────────────────
         d.escrow = new EscrowVault(self);
         d.registry = new ContractRegistry(IEscrowVault(address(d.escrow)));
         d.arbiters = new ArbiterRegistry();
-        d.engine = new DisputeEngine(
-            IContractRegistry(address(d.registry)),
-            IArbiterRegistry(address(d.arbiters)),
-            c.vrfCoordinator,
-            c.vrfKeyHash,
-            c.vrfSubId,
-            c.vrfCallbackGasLimit,
-            c.vrfRequestConfirmations
-        );
+        d.engine = new DisputeEngine(IContractRegistry(address(d.registry)), IArbiterRegistry(address(d.arbiters)));
         d.stake = new ArbiterStake(IERC20(c.usdc));
         d.vrtVault = new VrtVault(self, IERC20(c.usdc));
         d.vrt = new VRT(self, IERC20(c.usdc), IVrtVault(address(d.vrtVault)));

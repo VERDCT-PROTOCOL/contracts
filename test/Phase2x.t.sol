@@ -21,7 +21,6 @@ import {
     ArbiterStatus
 } from "../src/Types.sol";
 import {MockERC20} from "./mocks/MockERC20.sol";
-import {MockVRFCoordinator} from "./mocks/MockVRFCoordinator.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 /// @notice Phase 2.x — the arbiter PANEL: config capture (slice 1), escalation
@@ -31,7 +30,6 @@ contract Phase2xTest is Test {
     ContractRegistry reg;
     DisputeEngine eng;
     ArbiterRegistry arb;
-    MockVRFCoordinator coord;
     MockERC20 token;
 
     address client = makeAddr("client");
@@ -49,9 +47,8 @@ contract Phase2xTest is Test {
         vault = new EscrowVault(address(this));
         reg = new ContractRegistry(IEscrowVault(address(vault)));
         arb = new ArbiterRegistry();
-        coord = new MockVRFCoordinator();
         eng = new DisputeEngine(
-            IContractRegistry(address(reg)), IArbiterRegistry(address(arb)), address(coord), bytes32(0), 1, 2_500_000, 3
+            IContractRegistry(address(reg)), IArbiterRegistry(address(arb))
         );
         vault.setController(address(reg));
         reg.setDisputeEngine(address(eng));
@@ -110,7 +107,6 @@ contract Phase2xTest is Test {
         vm.warp(block.timestamp + eng.MEDIATION_WINDOW() + 1);
         vm.prank(client);
         eng.escalate(id);
-        coord.fulfillLatest(4242); // VRF callback seats the neutrals
         neutrals = eng.getPanel(id).neutrals;
     }
 
@@ -448,7 +444,6 @@ contract Phase2xTest is Test {
 
         vm.warp(block.timestamp + eng.VOTE_WINDOW() + 1);
         eng.resetForAbstention(id);
-        coord.fulfillLatest(777); // VRF callback redraws the replacement
 
         assertEq(eng.resets(id), 1);
         assertEq(arb.reputation(slacker, DOMAIN), arb.BASE_REPUTATION() / 2); // penalised
@@ -506,7 +501,6 @@ contract Phase2xTest is Test {
         for (uint256 round; round < 2; round++) {
             vm.warp(block.timestamp + eng.VOTE_WINDOW() + 1);
             eng.resetForAbstention(id);
-            coord.fulfillLatest(100 + round); // VRF redraw (resets 1 and 2 are non-degraded)
             ns = eng.getPanel(id).neutrals; // refreshed
         }
         assertEq(eng.resets(id), 2);
@@ -524,7 +518,6 @@ contract Phase2xTest is Test {
         // ns[1], ns[2] abstain
         vm.warp(block.timestamp + eng.VOTE_WINDOW() + 1);
         eng.resetForAbstention(id);
-        coord.fulfillLatest(555); // VRF redraw
         assertEq(eng.resets(id), 1);
         assertEq(eng.approveCount(id), 0); // round restarted
         assertEq(arb.reputation(ns[1], DOMAIN), arb.BASE_REPUTATION() / 2);

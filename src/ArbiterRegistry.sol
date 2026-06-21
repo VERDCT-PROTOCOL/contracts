@@ -152,14 +152,13 @@ contract ArbiterRegistry {
     ///         engagement). Updater-gated because it mutates status.
     /// @param  domain   sector tag the mission is filed under (from DisputeConfig).
     /// @param  count    neutrals to draw (panelSize - 2 defense).
-    /// @param  rand     entropy word. CR-1: this is now the Chainlink VRF fulfillment
-    ///                  word supplied by the engine — NOT a caller/keeper seed. The
-    ///                  engine is the sole `updater`, so no external actor can grind it.
+    /// @param  rand     entropy word. CR-1: this is engine-derived block-data entropy
+    ///                  (keccak of prevrandao+timestamp+nonce) — NOT a caller/keeper seed.
+    ///                  The engine is the sole `updater`, so no external actor can grind it.
     /// @param  excludes addresses barred from the draw.
-    /// @dev    ponytail: O(count·n) over the roster. Entropy is VRF (unpredictable +
-    ///         unbiasable); block.prevrandao/timestamp are deliberately NOT mixed in
-    ///         (mixing them would re-introduce a proposer-biasable component). Weighting
-    ///         is by raw reputation (equal at BASE).
+    /// @dev    ponytail: O(count·n) over the roster. Entropy ceiling = prevrandao is
+    ///         proposer-biasable (documented); a Chainlink-VRF upgrade is the path if panel
+    ///         capture ever becomes a real threat. Weighting is by raw reputation (equal at BASE).
     function drawPanel(bytes32 domain, uint256 count, uint256 rand, address[] calldata excludes)
         external
         onlyUpdater

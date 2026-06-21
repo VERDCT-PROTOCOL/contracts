@@ -13,18 +13,15 @@ import {
     MissionState, MissionType, VoteRegime, VotingMode, Outcome, IdentityKind, DisputePhase
 } from "../src/Types.sol";
 import {MockERC20} from "./mocks/MockERC20.sol";
-import {MockVRFCoordinator} from "./mocks/MockVRFCoordinator.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
-/// @notice CR-1 regression: panel-capture mitigations — VRF-sourced draw entropy (no
-///         caller seed), asynchronous request→fulfill seating, and party-exclusion on
-///         the defense slots.
-contract CR1VrfTest is Test {
+/// @notice CR-1 regression: panel-capture mitigations — synchronous draw (no VRF),
+///         party-exclusion on the defense slots.
+contract CR1PanelCaptureTest is Test {
     EscrowVault vault;
     ContractRegistry reg;
     DisputeEngine eng;
     ArbiterRegistry arb;
-    MockVRFCoordinator coord;
     MockERC20 token;
 
     address client = makeAddr("client");
@@ -39,9 +36,8 @@ contract CR1VrfTest is Test {
         vault = new EscrowVault(address(this));
         reg = new ContractRegistry(IEscrowVault(address(vault)));
         arb = new ArbiterRegistry();
-        coord = new MockVRFCoordinator();
         eng = new DisputeEngine(
-            IContractRegistry(address(reg)), IArbiterRegistry(address(arb)), address(coord), bytes32(0), 1, 2_500_000, 3
+            IContractRegistry(address(reg)), IArbiterRegistry(address(arb))
         );
         vault.setController(address(reg));
         reg.setDisputeEngine(address(eng));
@@ -88,10 +84,10 @@ contract CR1VrfTest is Test {
         eng.setDisputeConfig(id, 3, VoteRegime.Approval, VotingMode.Standard, DOMAIN, dc, provider, 5, 2, new Outcome[](0));
     }
 
-    // ── async draw: escalate parks in AwaitingDraw; the panel seats only on callback ──
+    // ── synchronous draw: escalate seats the panel immediately ──────────────────
 
-    function _toEscalated() internal returns (uint256 id) {
-        id = _signing();
+    function test_escalateSeatsPanelSynchronously() public {
+        uint256 id = _signing();
         vm.prank(client);
         eng.setDisputeConfig(id, 3, VoteRegime.Approval, VotingMode.Standard, DOMAIN, dc, dp, 5, 2, new Outcome[](0));
         vm.prank(provider);
@@ -101,34 +97,9 @@ contract CR1VrfTest is Test {
         vm.warp(block.timestamp + eng.MEDIATION_WINDOW() + 1);
         vm.prank(client);
         eng.escalate(id);
-    }
 
-    function test_escalate_parksAwaitingDraw_thenSeatsOnFulfill() public {
-        uint256 id = _toEscalated();
-        // before the VRF callback: no neutrals seated, phase AwaitingDraw
-        assertEq(uint8(eng.phase(id)), uint8(DisputePhase.AwaitingDraw));
-        assertEq(eng.getPanel(id).neutrals.length, 0);
-
-        coord.fulfillLatest(12345);
+        // escalate is synchronous: panel is seated immediately, no VRF callback needed
         assertEq(uint8(eng.phase(id)), uint8(DisputePhase.Panel));
         assertEq(eng.getPanel(id).neutrals.length, 1); // panelSize 3 = 2 defense + 1 neutral
-    }
-
-    function test_cannotVoteBeforeFulfill() public {
-        uint256 id = _toEscalated();
-        // a registered arbiter cannot vote: nobody is a neutral until the draw fulfils
-        vm.prank(dc);
-        vm.expectRevert(DisputeEngine.WrongPhase.selector);
-        eng.approvalVote(id, true);
-    }
-
-    function test_onlyCoordinatorCanFulfill() public {
-        _toEscalated();
-        uint256[] memory words = new uint256[](1);
-        words[0] = 7;
-        // direct callback from a non-coordinator is rejected by VRFConsumerBaseV2Plus
-        vm.prank(makeAddr("attacker"));
-        vm.expectRevert();
-        eng.rawFulfillRandomWords(1, words);
     }
 }

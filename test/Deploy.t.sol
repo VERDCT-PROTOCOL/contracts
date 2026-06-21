@@ -4,7 +4,6 @@ pragma solidity 0.8.28;
 import {Test} from "forge-std/Test.sol";
 import {Deploy} from "../script/Deploy.s.sol";
 import {MockERC20} from "./mocks/MockERC20.sol";
-import {MockVRFCoordinator} from "./mocks/MockVRFCoordinator.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {
     MissionState, MissionType, VoteRegime, VotingMode, Outcome, IdentityKind
@@ -16,22 +15,14 @@ import {
 contract DeployTest is Test {
     Deploy deployer;
     MockERC20 usdc;
-    MockVRFCoordinator coord;
-
     function setUp() public {
         deployer = new Deploy();
         usdc = new MockERC20();
-        coord = new MockVRFCoordinator();
     }
 
     function _cfg(address dao) internal view returns (Deploy.Config memory) {
         return Deploy.Config({
             usdc: address(usdc),
-            vrfCoordinator: address(coord),
-            vrfKeyHash: bytes32(0),
-            vrfSubId: 1,
-            vrfCallbackGasLimit: 2_500_000,
-            vrfRequestConfirmations: 3,
             feeBps: 250,
             dao: dao
         });
@@ -103,7 +94,6 @@ contract DeployTest is Test {
         vm.warp(block.timestamp + d.engine.MEDIATION_WINDOW() + 1);
         vm.prank(client);
         d.engine.escalate(id);
-        coord.fulfillLatest(42);
 
         address neutral = d.engine.getPanel(id).neutrals[0];
         vm.prank(neutral);

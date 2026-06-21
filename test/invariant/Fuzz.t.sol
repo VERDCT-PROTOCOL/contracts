@@ -17,7 +17,6 @@ import {
     MissionState, MissionType, VoteRegime, VotingMode, Outcome, IdentityKind, ArbiterStatus
 } from "../../src/Types.sol";
 import {MockERC20} from "../mocks/MockERC20.sol";
-import {MockVRFCoordinator} from "../mocks/MockVRFCoordinator.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 /// @notice FUZZ: ArbiterRegistry.drawPanel gas vs roster size (ME-7 / unbounded growth).
@@ -67,7 +66,6 @@ contract SlashAbstainersFuzz is Test {
     ArbiterRegistry arb;
     ArbiterStake stake;
     VrtVault sink; // the slash sink (a plain USDC holder)
-    MockVRFCoordinator coord;
     MockERC20 usdc;
 
     address client = makeAddr("f_client");
@@ -84,9 +82,8 @@ contract SlashAbstainersFuzz is Test {
         escrow = new EscrowVault(address(this));
         reg = new ContractRegistry(IEscrowVault(address(escrow)));
         arb = new ArbiterRegistry();
-        coord = new MockVRFCoordinator();
         eng = new DisputeEngine(
-            IContractRegistry(address(reg)), IArbiterRegistry(address(arb)), address(coord), bytes32(0), 1, 2_500_000, 3
+            IContractRegistry(address(reg)), IArbiterRegistry(address(arb))
         );
         stake = new ArbiterStake(IERC20(address(usdc)));
         sink = new VrtVault(address(this), IERC20(address(usdc)));
@@ -153,7 +150,6 @@ contract SlashAbstainersFuzz is Test {
         vm.warp(block.timestamp + eng.MEDIATION_WINDOW() + 1);
         vm.prank(client);
         eng.escalate(id);
-        coord.fulfillLatest(12345); // VRF callback seats the 3 neutrals
 
         address[] memory seated = eng.getPanel(id).neutrals;
         assertEq(seated.length, 3, "5-panel = 2 defense + 3 neutrals");
@@ -175,7 +171,6 @@ contract SlashAbstainersFuzz is Test {
         // window lapses ⇒ slash the two abstainers (slash is synchronous, pre-callback)
         vm.warp(block.timestamp + eng.VOTE_WINDOW() + 1);
         eng.resetForAbstention(id);
-        coord.fulfillLatest(999); // VRF redraw (no stake movement)
 
         uint256 capitalAfter = _sumStake(all) + usdc.balanceOf(address(sink));
         assertEq(capitalAfter, capitalBefore, "slash leaked/created capital");

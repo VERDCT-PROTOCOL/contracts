@@ -24,11 +24,10 @@ enum MissionState {
 
 /// @dev Sub-state machine once MissionState == Disputed (§6.3, §6.4, §7).
 enum DisputePhase {
-    Mediation,    // forced bilateral window (~15d, §6.4)
-    Panel,        // escalated: arbiters selected, dossier open
-    Voting,       // deliberation/voting in progress
-    Decided,      // verdict reached
-    AwaitingDraw  // escalation/reset requested VRF; neutrals seated on fulfillment (CR-1)
+    Mediation,  // forced bilateral window (~15d, §6.4)
+    Panel,      // escalated: arbiters selected, dossier open
+    Voting,     // deliberation/voting in progress
+    Decided     // verdict reached
 }
 
 /// @dev Mission type — drives template, required domains, default outcomes,

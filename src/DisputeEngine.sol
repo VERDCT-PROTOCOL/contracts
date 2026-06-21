@@ -682,12 +682,17 @@ contract DisputeEngine is VRFConsumerBaseV2Plus {
 
     /// @dev Slash each abstainer's stake by half (mirrors the §7 reputation halving), then
     ///      split the pot: HONEST_SHARE_BPS to the diligent neutrals (credited into their
-    ///      stake), the remainder + any rounding dust to the stake sink. No-op when the
-    ///      stake module is unwired. `absent[i]` marks neutral `ns[i]` as an abstainer.
+    ///      stake), the remainder + any rounding dust to the stake sink. `absent[i]` marks
+    ///      neutral `ns[i]` as an abstainer.
+    /// @dev HI-4: degrade gracefully — skip the MONETARY slash entirely (reputation penalty,
+    ///      applied by the caller, still stands) when the stake module is unwired OR its sink
+    ///      is unset. Otherwise payoutToSink would revert ZeroSink inside the reset and, post
+    ///      VRF, that revert sits in a path that must never brick the dispute. The deploy
+    ///      script's wired-assertion (HI-6) is what guarantees the sink is set in production.
     function _slashAbstainers(uint256 id, address[] storage ns, bool[] memory absent, uint256 nAbsent)
         private
     {
-        if (address(stake) == address(0)) return;
+        if (address(stake) == address(0) || stake.sink() == address(0)) return;
         uint256 n = ns.length;
         uint256 diligent = n - nAbsent;
         for (uint256 i; i < n; i++) {

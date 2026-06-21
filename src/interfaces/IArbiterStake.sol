@@ -6,6 +6,8 @@ pragma solidity 0.8.28;
 ///         logic — the engine owns policy.
 interface IArbiterStake {
     function MIN_STAKE() external view returns (uint256);
+    /// @notice Slash payout destination; address(0) until wired (HI-4 degrade signal).
+    function sink() external view returns (address);
     function stakeOf(address arbiter) external view returns (uint256);
     /// @notice Remaining slashable budget while locked (HI-3 cap): ≤ 50% of stake-at-lock,
     ///         net of what's already been slashed this lock period, bounded by live stake.

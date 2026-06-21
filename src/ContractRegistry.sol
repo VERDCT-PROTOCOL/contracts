@@ -190,9 +190,12 @@ contract ContractRegistry is IContractRegistry, Ownable2Step {
             extensionCount: 0
         });
 
-        // effects done; pull funds last (vault is trusted + nonReentrant)
-        vault.deposit(id, token, msg.sender, escrowAmount);
-        emit MissionCreated(id, msg.sender, provider, missionType, address(token), escrowAmount, deadline);
+        // effects done; pull funds last (vault is trusted + nonReentrant). HI-1: record the
+        // ACTUALLY-received amount so escrowAmount can never exceed what the vault holds for
+        // this mission (a fee-on-transfer token credits less than requested).
+        uint256 received = vault.deposit(id, token, msg.sender, escrowAmount);
+        missions[id].escrowAmount = received;
+        emit MissionCreated(id, msg.sender, provider, missionType, address(token), received, deadline);
     }
 
     /// @notice Provider co-signs → mission becomes Active.

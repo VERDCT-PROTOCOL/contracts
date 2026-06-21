@@ -55,10 +55,16 @@ contract EscrowVault is IEscrowVault, Ownable, ReentrancyGuard {
     ///      authorized the spend in its own entrypoint (i.e. its msg.sender). The
     ///      vault pulls from an arbitrary `from`; safety rests entirely on the
     ///      controller being honest about whose allowance it spends.
+    /// @dev HI-1: credit the ACTUAL balance increase, not the requested `amount`. A
+    ///      fee-on-transfer / rebasing token would otherwise over-credit the mission and let
+    ///      its release drain other missions sharing the same physical token balance. The
+    ///      measure-around-transfer ordering puts the transfer before the credit; reentrancy
+    ///      is closed by nonReentrant (and balanceOf is the only state written).
     function deposit(uint256 missionId, IERC20 token_, address from, uint256 amount)
         external
         onlyController
         nonReentrant
+        returns (uint256 received)
     {
         IERC20 existing = token[missionId];
         if (address(existing) == address(0)) {
@@ -66,9 +72,11 @@ contract EscrowVault is IEscrowVault, Ownable, ReentrancyGuard {
         } else if (existing != token_) {
             revert TokenMismatch();
         }
-        balanceOf[missionId] += amount; // effects
-        token_.safeTransferFrom(from, address(this), amount); // interaction (CEI)
-        emit Deposited(missionId, from, address(token_), amount);
+        uint256 balBefore = token_.balanceOf(address(this));
+        token_.safeTransferFrom(from, address(this), amount);
+        received = token_.balanceOf(address(this)) - balBefore; // fee-on-transfer safe
+        balanceOf[missionId] += received;
+        emit Deposited(missionId, from, address(token_), received);
     }
 
     /// @inheritdoc IEscrowVault

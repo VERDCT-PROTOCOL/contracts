@@ -57,6 +57,16 @@ contract VrtVaultTest is Test {
         vault.redeemShare(alice, 1, 10);
     }
 
+    /// @notice ME-2: redeeming more than the supplied total supply would pay out >100%
+    ///         pro-rata (draining the basket). Guarded even though the controller can't
+    ///         legitimately reach it (it passes pre-burn supply ≥ the burned amount).
+    function test_redeemShare_revertsAboveSupply() public {
+        vault.setController(controller);
+        vm.prank(controller);
+        vm.expectRevert(VrtVault.BadShare.selector);
+        vault.redeemShare(alice, 11, 10); // vrtAmount > vrtSupply
+    }
+
     function test_addAsset_listsAndFlags() public {
         MockERC20 dai = new MockERC20();
         vault.addAsset(IERC20(address(dai)));

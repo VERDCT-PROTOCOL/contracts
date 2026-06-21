@@ -38,6 +38,7 @@ contract VrtVault is IVrtVault, Ownable2Step, ReentrancyGuard {
     error AssetNotListed();
     error AssetNotEmpty();
     error ZeroSupply();
+    error BadShare();
     error TooManyAssets();
 
     event ControllerSet(address indexed controller);
@@ -76,6 +77,9 @@ contract VrtVault is IVrtVault, Ownable2Step, ReentrancyGuard {
         nonReentrant
     {
         if (vrtSupply == 0) revert ZeroSupply();
+        // ME-2: controller passes pre-burn supply, so a redeem can never exceed it; this
+        // guard is defense-in-depth against a future controller paying out >100% pro-rata.
+        if (vrtAmount > vrtSupply) revert BadShare();
         uint256 n = assets.length;
         for (uint256 i = 0; i < n; ++i) {
             IERC20 a = IERC20(assets[i]);

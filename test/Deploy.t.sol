@@ -25,6 +25,7 @@ contract DeployTest is Test {
             usdc: address(usdc),
             feeBps: 250,
             arbFeeBps: 500,
+            creator: address(0),
             dao: dao
         });
     }
@@ -43,6 +44,16 @@ contract DeployTest is Test {
         assertEq(d.vrt.minter(), address(d.registry));
         assertEq(d.vrtVault.controller(), address(d.vrt));
         assertEq(d.registry.feeSink(), address(d.vrtVault));
+    }
+
+    /// @notice The genesis 5M VRT is forwarded to the creator, not stranded at the script.
+    function test_genesisForwardedToCreator() public {
+        address creator = makeAddr("creator");
+        Deploy.Config memory c = _cfg(address(0));
+        c.creator = creator;
+        Deploy.Deployed memory d = deployer.deployAndWire(c);
+        assertEq(d.vrt.balanceOf(creator), d.vrt.GENESIS(), "creator holds the genesis premint");
+        assertEq(d.vrt.balanceOf(address(deployer)), 0, "nothing stranded at the script");
     }
 
     function test_handoffIsTwoStep() public {

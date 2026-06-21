@@ -29,6 +29,7 @@ contract Deploy is Script {
         address usdc; // external token (USDC on Arbitrum)
         uint16 feeBps; // protocol take-rate (0 ⇒ skip)
         uint16 arbFeeBps; // arbiter fee: % of disputed escrow to the neutral panel (0 ⇒ skip)
+        address creator; // genesis 5M VRT recipient (0 ⇒ leave at deployer — misconfig)
         address dao; // ownership handoff target (0 ⇒ skip handoff)
     }
 
@@ -47,6 +48,7 @@ contract Deploy is Script {
             usdc: vm.envAddress("USDC"),
             feeBps: uint16(vm.envOr("FEE_BPS", uint256(250))),
             arbFeeBps: uint16(vm.envOr("ARB_FEE_BPS", uint256(500))), // 5% to the neutral panel
+            creator: vm.envOr("CREATOR", address(0)), // genesis 5M VRT recipient
             dao: vm.envOr("DAO", address(0))
         });
         vm.startBroadcast();
@@ -85,6 +87,12 @@ contract Deploy is Script {
         if (c.arbFeeBps > 0) d.registry.setArbiterFee(c.arbFeeBps);
 
         _assertFullyWired(d, c);
+
+        // ── genesis premint forwarding ────────────────────────────────────────────
+        // VRT mints the 5M genesis to its owner_ (= this script) at construction so the
+        // script keeps owner rights to wire setMinter. Forward those tokens to the real
+        // creator. The creator must call vrt.delegate(creator) once to activate the votes.
+        if (c.creator != address(0)) d.vrt.transfer(c.creator, d.vrt.GENESIS());
 
         // ── handoff (Ownable2Step: DAO must acceptOwnership() afterwards) ──────────
         if (c.dao != address(0)) {

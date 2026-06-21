@@ -6,6 +6,7 @@ import {ERC20Votes} from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Vo
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IVrtVault} from "./interfaces/IVrtVault.sol";
 
@@ -20,7 +21,7 @@ import {IVrtVault} from "./interfaces/IVrtVault.sol";
 ///         ERC20Votes (checkpointed voting power) so VRT can be the governance token of
 ///         an Aragon TokenVoting DAO directly — holders must self-delegate to activate
 ///         votes; the genesis holder is auto-delegated in the constructor.
-contract VRT is ERC20, ERC20Votes, Ownable, ReentrancyGuard {
+contract VRT is ERC20, ERC20Votes, Ownable2Step, ReentrancyGuard {
     /// @notice Creator premint at genesis = 5% of the 100M fixed supply.
     uint256 public constant GENESIS = 5_000_000e18;
     /// @notice Total VRT emittable via usage (the other 95% of the 100M fixed supply).

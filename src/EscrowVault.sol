@@ -5,6 +5,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
 import {IEscrowVault} from "./interfaces/IEscrowVault.sol";
 
 /// @title EscrowVault
@@ -15,7 +16,7 @@ import {IEscrowVault} from "./interfaces/IEscrowVault.sol";
 /// @dev    Storage is append-only (UUPS retrofit comes at Phase 4 — see README).
 ///         Assumes non-fee-on-transfer tokens (USDC); fee tokens would desync
 ///         `balanceOf` from real holdings.
-contract EscrowVault is IEscrowVault, Ownable, ReentrancyGuard {
+contract EscrowVault is IEscrowVault, Ownable2Step, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
     /// @notice Authorized caller (ContractRegistry; later also DisputeEngine).

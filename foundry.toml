@@ -7,4 +7,9 @@ evm_version = "cancun"    # Arbitrum One (ArbOS 32+) supports Cancun
 optimizer = true
 optimizer_runs = 200
 
+[invariant]
+runs = 256          # high run count (audit Phase 3)
+depth = 100         # calls per run — deep enough to drain rosters / cycle disputes
+fail_on_revert = false  # state-aware handlers no-op on invalid transitions
+
 # See more config options https://github.com/foundry-rs/foundry/blob/master/crates/config/README.md#all-options

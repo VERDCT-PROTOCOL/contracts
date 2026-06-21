@@ -7,6 +7,9 @@ pragma solidity 0.8.28;
 interface IArbiterStake {
     function MIN_STAKE() external view returns (uint256);
     function stakeOf(address arbiter) external view returns (uint256);
+    /// @notice Remaining slashable budget while locked (HI-3 cap): ≤ 50% of stake-at-lock,
+    ///         net of what's already been slashed this lock period, bounded by live stake.
+    function slashable(address arbiter) external view returns (uint256);
     function lock(address arbiter) external;
     function unlock(address arbiter) external;
     function moveStake(address from, address to, uint256 amount) external;

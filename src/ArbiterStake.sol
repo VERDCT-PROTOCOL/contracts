@@ -30,6 +30,12 @@ contract ArbiterStake is IArbiterStake, ReentrancyGuard {
     mapping(address => uint256) public stakeOf;
     /// @notice Active dispute seats per arbiter; stake is withdrawable only at 0.
     mapping(address => uint256) public locks;
+    /// @notice HI-3: stake snapshot taken when an arbiter first becomes locked. The total
+    ///         that may be slashed across ALL concurrent seats in one lock period is capped
+    ///         at half this base, so co-targeted/concurrent slashes can't compound past 50%.
+    mapping(address => uint256) public lockBase;
+    /// @notice Cumulative amount slashed (moveStake + payoutToSink) since the current lock.
+    mapping(address => uint256) public slashedSinceLock;
 
     error NotDeployer();
     error NotSlasher();
@@ -94,6 +100,11 @@ contract ArbiterStake is IArbiterStake, ReentrancyGuard {
 
     function lock(address arbiter) external onlySlasher {
         uint256 n = ++locks[arbiter];
+        if (n == 1) {
+            // first seat: snapshot the slash base and reset the per-lock slash counter (HI-3).
+            lockBase[arbiter] = stakeOf[arbiter];
+            slashedSinceLock[arbiter] = 0;
+        }
         emit Locked_(arbiter, n);
     }
 
@@ -102,7 +113,26 @@ contract ArbiterStake is IArbiterStake, ReentrancyGuard {
         if (n == 0) revert NotLocked();
         n -= 1;
         locks[arbiter] = n;
+        if (n == 0) {
+            // fully released: clear the slash budget so the next lock snapshots afresh.
+            lockBase[arbiter] = 0;
+            slashedSinceLock[arbiter] = 0;
+        }
         emit Unlocked(arbiter, n);
+    }
+
+    /// @notice Remaining slashable budget for a locked arbiter (HI-3): 50% of stake-at-lock
+    ///         minus what's already been slashed this lock period, bounded by live stake.
+    ///         Returns 0 when unlocked. The engine uses this as the per-dispute slash amount,
+    ///         so cumulative slashing across concurrent seats can never exceed the cap.
+    function slashable(address arbiter) external view returns (uint256) {
+        if (locks[arbiter] == 0) return 0;
+        uint256 cap = lockBase[arbiter] / 2;
+        uint256 used = slashedSinceLock[arbiter];
+        if (used >= cap) return 0;
+        uint256 remaining = cap - used;
+        uint256 bal = stakeOf[arbiter];
+        return remaining < bal ? remaining : bal;
     }
 
     /// @notice Slash `from` by crediting `to`'s stake (honest-panelist compensation).
@@ -113,6 +143,7 @@ contract ArbiterStake is IArbiterStake, ReentrancyGuard {
         if (amount > bal) revert InsufficientStake();
         stakeOf[from] = bal - amount;
         stakeOf[to] += amount;
+        slashedSinceLock[from] += amount; // counts against the HI-3 slash budget
         emit StakeMoved(from, to, amount);
     }
 
@@ -123,6 +154,7 @@ contract ArbiterStake is IArbiterStake, ReentrancyGuard {
         uint256 bal = stakeOf[from];
         if (amount > bal) revert InsufficientStake();
         stakeOf[from] = bal - amount; // effects
+        slashedSinceLock[from] += amount; // counts against the HI-3 slash budget
         stakeToken.safeTransfer(sink, amount); // interaction (CEI)
         emit SlashedToSink(from, amount);
     }

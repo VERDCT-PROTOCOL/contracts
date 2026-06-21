@@ -693,7 +693,9 @@ contract DisputeEngine is VRFConsumerBaseV2Plus {
         for (uint256 i; i < n; i++) {
             if (!absent[i]) continue;
             address a = ns[i];
-            uint256 slash = stake.stakeOf(a) / 2;
+            // HI-3: the stake module caps cumulative slashing at 50% of stake-at-lock, so
+            // concurrent/repeated slashes can't compound past the intended single penalty.
+            uint256 slash = stake.slashable(a);
             if (slash == 0) continue;
             uint256 honest = diligent == 0 ? 0 : (slash * HONEST_SHARE_BPS) / BPS;
             if (honest != 0) {

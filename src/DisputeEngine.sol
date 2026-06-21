@@ -656,16 +656,27 @@ contract DisputeEngine is VRFConsumerBaseV2Plus {
         }
     }
 
-    /// @dev Release every currently-seated arbiter's stake lock. Called on any terminal
-    ///      resolution. No-op when the stake module is unwired.
+    /// @dev Release every currently-seated arbiter on any terminal resolution: restore
+    ///      status to Available AND unlock the stake lock. CR-2: the status restore is the
+    ///      fix — without it panelists stay Engaged forever and the drawable roster drains
+    ///      until escalate reverts protocol-wide. Status is restored even when the stake
+    ///      module is unwired (the freeze is independent of stake); stake unlocks only when
+    ///      wired. ponytail: status is a single global flag, not refcounted like stake locks,
+    ///      so an arbiter seated on two concurrent panels is freed by the first to resolve —
+    ///      acceptable while disputes are effectively sequential; refcount it if that bites.
     function _unlockPanel(uint256 id) private {
-        if (address(stake) == address(0)) return;
         Panel storage p = _panel[id];
-        stake.unlock(p.defenseClient);
-        stake.unlock(p.defenseProvider);
+        bool hasStake = address(stake) != address(0);
+        arbiters.setStatus(p.defenseClient, ArbiterStatus.Available);
+        arbiters.setStatus(p.defenseProvider, ArbiterStatus.Available);
+        if (hasStake) {
+            stake.unlock(p.defenseClient);
+            stake.unlock(p.defenseProvider);
+        }
         address[] storage ns = p.neutrals;
         for (uint256 i; i < ns.length; i++) {
-            stake.unlock(ns[i]);
+            arbiters.setStatus(ns[i], ArbiterStatus.Available);
+            if (hasStake) stake.unlock(ns[i]);
         }
     }
 

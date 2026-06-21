@@ -9,7 +9,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 
 /// Malicious USDC that re-enters VRT.redeem when the vault pays out.
-/// The nonReentrant guard must abort the whole transaction.
+/// The nonReentrant guard aborts the re-entry; the HI-2 per-asset try/catch then skips
+/// that failed leg so the re-entry yields nothing (and can't brick honest redemptions).
 contract ReentrantUSDC is ERC20 {
     VRT public vrt;
     bool internal entered;
@@ -52,8 +53,15 @@ contract VrtReentrancyTest is Test {
     }
 
     function test_redeem_reentrancy_blocked() public {
+        // The malicious USDC re-enters VRT.redeem on payout; nonReentrant aborts the
+        // re-entry. After the HI-2 per-asset try/catch, that reverted leg is SKIPPED rather
+        // than bricking the whole redeem — but the re-entry still gains nothing: the vault
+        // pays out zero and the attacker receives zero (no double-spend).
+        uint256 vaultBefore = usdc.balanceOf(address(vault));
         vm.prank(attacker);
-        vm.expectRevert(); // ReentrancyGuardReentrantCall
-        vrt.redeem(2e18);
+        vrt.redeem(2e18); // completes; the reentrant USDC leg fails closed (PayFailed)
+        assertEq(usdc.balanceOf(address(vault)), vaultBefore, "vault drained despite blocked re-entry");
+        assertEq(usdc.balanceOf(attacker), 0, "attacker received a payout via re-entry");
+        assertEq(vrt.balanceOf(attacker), 8e18, "VRT burned (10 - 2)");
     }
 }
